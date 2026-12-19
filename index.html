@@ -1,0 +1,866 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <title>Скрэтч-карта</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    /* ---- Тема: переменные Telegram + фолбэк на тему браузера ---- */
+    :root {
+      --fb-bg: #f2f3f5;
+      --fb-bg2: #ffffff;
+      --fb-text: #111827;
+      --fb-hint: #6b7280;
+      --fb-button: #2ea6ff;
+      --fb-button-text: #ffffff;
+      --line: rgba(128, 128, 128, 0.22);
+      --bg: var(--tg-theme-bg-color, var(--fb-bg));
+      --bg2: var(--tg-theme-secondary-bg-color, var(--fb-bg2));
+      --text: var(--tg-theme-text-color, var(--fb-text));
+      --hint: var(--tg-theme-hint-color, var(--fb-hint));
+      --button: var(--tg-theme-button-color, var(--fb-button));
+      --button-text: var(--tg-theme-button-text-color, var(--fb-button-text));
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --fb-bg: #0f1620;
+        --fb-bg2: #1a2432;
+        --fb-text: #f3f4f6;
+        --fb-hint: #9aa4b2;
+        --fb-button: #2ea6ff;
+      }
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body { margin: 0; padding: 0; height: 100%; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      font-size: 16px;
+      line-height: 1.4;
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-touch-callout: none;
+      touch-action: manipulation;
+      overscroll-behavior: none;
+    }
+    button { font-family: inherit; }
+    .app {
+      min-height: 100%;
+      max-width: 480px;
+      margin: 0 auto;
+      padding: calc(12px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom));
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    /* ---- Верхняя панель ---- */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--bg2);
+      border-radius: 999px;
+      padding: 7px 12px;
+      font-size: 14px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      box-shadow: inset 0 0 0 1px var(--line), 0 2px 8px rgba(0, 0, 0, 0.06);
+    }
+    .pill .icon { font-size: 15px; line-height: 1; }
+    .regen {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--hint);
+      min-width: 34px;
+      text-align: right;
+    }
+    .energy-group { display: inline-flex; align-items: center; gap: 8px; }
+    .plus-btn {
+      width: 34px;
+      height: 34px;
+      padding: 0 0 2px;
+      border: none;
+      border-radius: 50%;
+      background: var(--button);
+      color: var(--button-text);
+      font-size: 22px;
+      font-weight: 700;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      box-shadow: 0 4px 12px rgba(46, 166, 255, 0.35);
+      transition: transform 0.12s ease;
+    }
+    .plus-btn:active { transform: scale(0.92); }
+    /* ---- Центр: карточка ---- */
+    .center {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 18px;
+    }
+    .card-wrap {
+      position: relative;
+      width: min(320px, 100%);
+      aspect-ratio: 320 / 200;
+      border-radius: 20px;
+      overflow: hidden;
+      background: var(--bg2);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22), inset 0 0 0 1px var(--line);
+    }
+    .prize-layer {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      background: var(--bg2);
+    }
+    .prize-layer.p-0 { background: linear-gradient(135deg, #94a3b8, #64748b); color: #fff; }
+    .prize-layer.p-small { background: linear-gradient(135deg, #ffe7a3, #f7b733); color: #5b3a00; }
+    .prize-layer.p-big { background: linear-gradient(135deg, #ffd166, #f59e0b 55%, #ff9d00); color: #4a2a00; }
+    .prize-layer.p-jackpot { background: radial-gradient(circle at 30% 20%, #ffe98a, #c026d3 48%, #4c1d95); color: #fff; }
+    .prize-inner { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 12px; }
+    .prize-icon { font-size: 34px; line-height: 1; }
+    .prize-value { font-size: 26px; font-weight: 800; letter-spacing: 0.2px; }
+    .prize-sub { min-height: 16px; font-size: 12px; font-weight: 700; opacity: 0.8; }
+    .placeholder { display: none; flex-direction: column; align-items: center; gap: 4px; color: var(--hint); }
+    .placeholder .ph-icon { font-size: 34px; line-height: 1; }
+    .placeholder .ph-text { font-size: 14px; font-weight: 600; }
+    .card-wrap.is-empty .prize-inner { display: none; }
+    .card-wrap.is-empty .placeholder { display: flex; }
+    .scratch-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      cursor: crosshair;
+      touch-action: none;
+      transition: opacity 0.35s ease;
+    }
+    .card-wrap.is-empty .scratch-canvas { opacity: 0; pointer-events: none; visibility: hidden; }
+    .scratch-canvas.cleared { opacity: 0; pointer-events: none; }
+
+    /* ---- Pity-прогресс ---- */
+    .pity { width: min(320px, 100%); display: flex; flex-direction: column; gap: 8px; }
+    .pity-text { text-align: center; font-size: 13px; font-weight: 600; color: var(--hint); }
+    .pity-bar {
+      height: 10px;
+      border-radius: 999px;
+      background: var(--bg2);
+      box-shadow: inset 0 0 0 1px var(--line);
+      overflow: hidden;
+    }
+    .pity-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #f59e0b, #ef4444);
+      transition: width 0.4s ease;
+    }
+
+    /* ---- Нижняя часть ---- */
+    .bottom { display: flex; flex-direction: column; }
+    .new-card-btn {
+      width: 100%;
+      padding: 15px 16px;
+      border: none;
+      border-radius: 16px;
+      font-size: 17px;
+      font-weight: 700;
+      background: var(--button);
+      color: var(--button-text);
+      cursor: pointer;
+      box-shadow: 0 6px 18px rgba(46, 166, 255, 0.28);
+      transition: transform 0.12s ease, opacity 0.2s ease, filter 0.2s ease;
+    }
+    .new-card-btn:active:not(:disabled) { transform: scale(0.98); }
+    .new-card-btn:disabled { opacity: 0.45; cursor: default; box-shadow: none; filter: saturate(0.7); }
+    .btn-hint { margin-top: 8px; min-height: 16px; text-align: center; font-size: 12px; font-weight: 500; color: var(--hint); }
+
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: calc(96px + env(safe-area-inset-bottom));
+      transform: translate(-50%, 10px);
+      max-width: 88vw;
+      padding: 10px 16px;
+      border-radius: 12px;
+      background: rgba(17, 24, 39, 0.92);
+      color: #fff;
+      font-size: 14px;
+      font-weight: 600;
+      text-align: center;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.25s ease, transform 0.25s ease;
+      z-index: 10;
+    }
+    .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="pill balance-pill" title="Баланс монет">
+        <span class="icon">🪙</span>
+        <span id="balance">0</span>
+      </div>
+      <div class="energy-group">
+        <div class="pill energy-pill" title="Энергия">
+          <span class="icon">⚡</span>
+          <span id="energyCount">5/5</span>
+          <span class="regen" id="regenTimer">макс</span>
+        </div>
+        <button class="plus-btn" id="plusBtn" type="button" aria-label="Пополнить энергию">+</button>
+      </div>
+    </header>
+
+    <main class="center">
+      <div class="card-wrap is-empty" id="cardWrap">
+        <div class="prize-layer" id="prizeLayer">
+          <div class="prize-inner">
+            <div class="prize-icon" id="prizeIcon">🪙</div>
+            <div class="prize-value" id="prizeValue">—</div>
+            <div class="prize-sub" id="prizeSub"></div>
+          </div>
+          <div class="placeholder">
+            <div class="ph-icon">🎁</div>
+            <div class="ph-text">Нажми «Новая карта»</div>
+          </div>
+        </div>
+        <canvas id="scratchCanvas" class="scratch-canvas" width="320" height="200"></canvas>
+      </div>
+
+      <div class="pity">
+        <div class="pity-text" id="pityText">До гарантированного крупного приза: 8 карт</div>
+        <div class="pity-bar"><div class="pity-fill" id="pityFill"></div></div>
+      </div>
+    </main>
+
+    <footer class="bottom">
+      <button class="new-card-btn" id="newCardBtn" type="button" disabled>Новая карта</button>
+      <div class="btn-hint" id="btnHint">Стоимость: 1 энергия ⚡</div>
+    </footer>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+  (() => {
+    'use strict';
+
+    // ===== Константы =====
+    const STORAGE_KEY = 'scratch_tma_state_v1';
+    const MAX_ENERGY = 5;
+    const REGEN_MS = 5 * 60 * 1000;   // +1 карта каждые 5 минут
+    const PITY_LIMIT = 8;             // 8 карт подряд < 200 → следующая гарантированно >= 200
+    const BIG_PRIZE = 200;
+    const CLEAR_PERCENT = 55;         // порог стирания защитного слоя, %
+    const BRUSH_RADIUS = 22;          // радиус кисти, px
+    const CARD_W = 320;
+    const CARD_H = 200;
+
+    // Взвешенный пул призов (имитация серверной таблицы)
+    const PRIZE_TABLE = [
+      { prize: 0,    weight: 35 },
+      { prize: 10,   weight: 30 },
+      { prize: 50,   weight: 20 },
+      { prize: 200,  weight: 10 },
+      { prize: 1000, weight: 4 },
+      { prize: 5000, weight: 1 },
+    ];
+    const BIG_PRIZE_TABLE = PRIZE_TABLE.filter((item) => item.prize >= BIG_PRIZE);
+
+    // ===== DOM =====
+    const $ = (id) => document.getElementById(id);
+    const balanceEl = $('balance');
+    const energyCountEl = $('energyCount');
+    const regenTimerEl = $('regenTimer');
+    const plusBtn = $('plusBtn');
+    const cardWrap = $('cardWrap');
+    const prizeLayer = $('prizeLayer');
+    const prizeIconEl = $('prizeIcon');
+    const prizeValueEl = $('prizeValue');
+    const prizeSubEl = $('prizeSub');
+    const pityTextEl = $('pityText');
+    const pityFillEl = $('pityFill');
+    const newCardBtn = $('newCardBtn');
+    const btnHintEl = $('btnHint');
+    const toastEl = $('toast');
+    const canvas = $('scratchCanvas');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+    // ===== Состояние =====
+    let state = {
+      balance: 0,
+      energy: MAX_ENERGY,
+      lastRegen: Date.now(),
+      pity: 0,
+      card: null, // { prize: number } — текущая неоткрытая карта
+    };
+
+    let isClearing = false;   // идёт анимация исчезновения слоя
+    let isRequesting = false; // идёт запрос карты
+    let cardCleared = false;  // текущая карта уже открыта
+    let toastTimer = null;
+
+    // ===== localStorage =====
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return false;
+        const saved = JSON.parse(raw);
+        if (!saved || typeof saved !== 'object') return false;
+        state.balance = Math.max(0, Number(saved.balance) || 0);
+        state.energy = Math.min(MAX_ENERGY, Math.max(0, Math.floor(Number(saved.energy)) || 0));
+        state.lastRegen = Number(saved.lastRegen) || Date.now();
+        state.pity = Math.min(PITY_LIMIT, Math.max(0, Math.floor(Number(saved.pity)) || 0));
+        state.card = saved.card && typeof saved.card.prize === 'number' ? { prize: saved.card.prize } : null;
+        return true;
+      } catch (err) {
+        return false;
+      }
+    }
+
+    function saveState() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      } catch (err) { /* приватный режим и т.п. */ }
+    }
+
+    // ===== Telegram WebApp =====
+    function initTelegram() {
+      const tg = window.Telegram && window.Telegram.WebApp;
+      if (!tg) return;
+      try {
+        tg.ready();
+        tg.expand();
+      } catch (err) { /* обычный браузер */ }
+    }
+
+    function hapticSuccess() {
+      try {
+        const tg = window.Telegram && window.Telegram.WebApp;
+        if (tg && tg.HapticFeedback && typeof tg.HapticFeedback.notificationOccurred === 'function') {
+          tg.HapticFeedback.notificationOccurred('success');
+        } else if (typeof navigator.vibrate === 'function') {
+          navigator.vibrate(30);
+        }
+      } catch (err) { /* игнорируем */ }
+    }
+
+    function notify(message) {
+      const tg = window.Telegram && window.Telegram.WebApp;
+      if (tg && typeof tg.showAlert === 'function') {
+        try { tg.showAlert(message); return; } catch (err) { /* фолбэк ниже */ }
+      }
+      showToast(message);
+    }
+
+    function showToast(message) {
+      toastEl.textContent = message;
+      toastEl.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2400);
+    }
+
+    // ===== Утилиты =====
+    function formatNumber(value) {
+      return Math.round(value).toLocaleString('ru-RU');
+    }
+
+    function plural(n, one, few, many) {
+      const mod10 = n % 10;
+      const mod100 = n % 100;
+      if (mod10 === 1 && mod100 !== 11) return one;
+      if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return few;
+      return many;
+    }
+
+    // ===== Энергия =====
+    // Возвращает true, если энергия приросла
+    function applyEnergyRegen() {
+      const now = Date.now();
+      if (state.energy >= MAX_ENERGY) {
+        state.lastRegen = now;
+        return false;
+      }
+      const elapsed = now - state.lastRegen;
+      if (elapsed < 0) { // защита от перевода часов назад
+        state.lastRegen = now;
+        return false;
+      }
+      const gained = Math.floor(elapsed / REGEN_MS);
+      if (gained <= 0) return false;
+      state.energy = Math.min(MAX_ENERGY, state.energy + gained);
+      state.lastRegen = state.energy >= MAX_ENERGY ? now : state.lastRegen + gained * REGEN_MS;
+      return true;
+    }
+
+    // ===== Выдача приза (задел под бэкенд) =====
+    function weightedPick(table) {
+      const total = table.reduce((sum, item) => sum + item.weight, 0);
+      let roll = Math.random() * total;
+      for (const item of table) {
+        roll -= item.weight;
+        if (roll < 0) return item.prize;
+      }
+      return table[table.length - 1].prize;
+    }
+
+    /**
+     * Локальная имитация сервера: пересчёт энергии, списание 1 карты,
+     * взвешенный рандом приза и pity-система.
+     * Позже заменяется на fetch() к Cloudflare Worker.
+     */
+    async function mockScratchApi() {
+      await new Promise((resolve) => setTimeout(resolve, 250)); // имитация сети
+
+      applyEnergyRegen();
+      if (state.energy <= 0) {
+        throw new Error('NOT_ENOUGH_ENERGY');
+      }
+
+      // Списываем 1 энергию за карту
+      if (state.energy >= MAX_ENERGY) state.lastRegen = Date.now();
+      state.energy -= 1;
+
+      // Pity: 8 карт подряд < 200 → следующая гарантированно >= 200
+      const guaranteed = state.pity >= PITY_LIMIT;
+      const prize = weightedPick(guaranteed ? BIG_PRIZE_TABLE : PRIZE_TABLE);
+
+      return { prize, guaranteed };
+    }
+
+    /**
+     * Запрос новой карты у сервера.
+     * TODO: заменить тело на fetch() к Cloudflare Worker, например:
+     *   const res = await fetch('/api/card', {
+     *     method: 'POST',
+     *     headers: { 'Content-Type': 'application/json' },
+     *     body: JSON.stringify({ initData: window.Telegram?.WebApp?.initData || '' }),
+     *   });
+     *   return res.json();
+     */
+    async function requestCardFromServer() {
+      return mockScratchApi();
+    }
+
+    // ===== Обновление UI =====
+    function updateBalanceUI() {
+      balanceEl.textContent = formatNumber(state.balance);
+    }
+
+    function updateTimerUI() {
+      if (state.energy >= MAX_ENERGY) {
+        regenTimerEl.textContent = 'макс';
+        return;
+      }
+      const remaining = Math.max(0, REGEN_MS - (Date.now() - state.lastRegen));
+      const totalSec = Math.ceil(remaining / 1000);
+      const min = Math.floor(totalSec / 60);
+      const sec = totalSec % 60;
+      regenTimerEl.textContent =
+        `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+    }
+
+    function updateEnergyUI() {
+      energyCountEl.textContent = `${state.energy}/${MAX_ENERGY}`;
+      updateTimerUI();
+    }
+
+    function updatePityUI() {
+      const remaining = Math.max(0, PITY_LIMIT - state.pity);
+      if (remaining > 0) {
+        pityTextEl.textContent =
+          `До гарантированного крупного приза: ${remaining} ${plural(remaining, 'карта', 'карты', 'карт')}`;
+      } else {
+        pityTextEl.textContent = 'Следующая карта — гарантированный крупный приз!';
+      }
+      pityFillEl.style.width = `${Math.min(100, (state.pity / PITY_LIMIT) * 100)}%`;
+    }
+
+    function updateButtonUI() {
+      const noCard = state.card === null;
+      newCardBtn.disabled = isClearing || isRequesting || !noCard || state.energy <= 0;
+
+      let hint = 'Стоимость: 1 энергия ⚡';
+      if (isClearing) hint = 'Открываем приз…';
+      else if (isRequesting) hint = 'Получаем карту…';
+      else if (state.card) hint = 'Сотри защитный слой, чтобы открыть приз';
+      else if (state.energy <= 0) hint = 'Энергия восстанавливается: +1 карта каждые 5 минут';
+      btnHintEl.textContent = hint;
+    }
+
+    function updateUI() {
+      updateBalanceUI();
+      updateEnergyUI();
+      updatePityUI();
+      updateButtonUI();
+    }
+
+    // ===== Отрисовка карточки =====
+    function getPrizePresentation(prize) {
+      if (prize <= 0) {
+        return { cls: 'p-0', icon: '🍀', value: 'Пусто', sub: 'В следующий раз повезёт' };
+      }
+      if (prize >= 5000) {
+        return { cls: 'p-jackpot', icon: '🏆', value: `+${formatNumber(prize)} монет`, sub: 'Джекпот!' };
+      }
+      if (prize >= 1000) {
+        return { cls: 'p-big', icon: '💰', value: `+${formatNumber(prize)} монет`, sub: 'Крупный приз!' };
+      }
+      if (prize >= BIG_PRIZE) {
+        return { cls: 'p-big', icon: '🪙', value: `+${formatNumber(prize)} монет`, sub: 'Крупный приз!' };
+      }
+      return { cls: 'p-small', icon: '🪙', value: `+${formatNumber(prize)} монет`, sub: '' };
+    }
+
+    function renderCardArea() {
+      const card = state.card;
+      cardWrap.classList.toggle('is-empty', !card);
+      if (!card) {
+        // Сбрасываем фон призовой подложки на заглушке
+        prizeLayer.className = 'prize-layer';
+        return;
+      }
+
+      const view = getPrizePresentation(card.prize);
+      prizeLayer.className = `prize-layer ${view.cls}`;
+      prizeIconEl.textContent = view.icon;
+      prizeValueEl.textContent = view.value;
+      prizeSubEl.textContent = view.sub;
+
+      resetScratchLayer();
+    }
+
+    // ===== Скретч-слой (Canvas) =====
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const SCRATCH_FONT = '-apple-system, "Segoe UI", Roboto, Arial, sans-serif';
+    let isDrawing = false;
+    let lastPoint = null;
+    let lastCheckTime = 0;
+
+    function setupCanvasSize() {
+      canvas.width = Math.round(CARD_W * dpr);
+      canvas.height = Math.round(CARD_H * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    function roundRectPath(context, x, y, w, h, r) {
+      context.beginPath();
+      context.moveTo(x + r, y);
+      context.lineTo(x + w - r, y);
+      context.quadraticCurveTo(x + w, y, x + w, y + r);
+      context.lineTo(x + w, y + h - r);
+      context.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+      context.lineTo(x + r, y + h);
+      context.quadraticCurveTo(x, y + h, x, y + h - r);
+      context.lineTo(x, y + r);
+      context.quadraticCurveTo(x, y, x + r, y);
+      context.closePath();
+    }
+
+    function drawScratchLayer() {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = 1;
+      ctx.clearRect(0, 0, CARD_W, CARD_H);
+
+      // Серебристое покрытие
+      const grad = ctx.createLinearGradient(0, 0, CARD_W, CARD_H);
+      grad.addColorStop(0, '#dfe4ea');
+      grad.addColorStop(0.3, '#aab3bf');
+      grad.addColorStop(0.55, '#d3d9e0');
+      grad.addColorStop(0.8, '#939eac');
+      grad.addColorStop(1, '#bcc4ce');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, CARD_W, CARD_H);
+
+      // Диагональный блик
+      const shine = ctx.createLinearGradient(CARD_W * 0.15, 0, CARD_W * 0.55, CARD_H);
+      shine.addColorStop(0, 'rgba(255,255,255,0)');
+      shine.addColorStop(0.5, 'rgba(255,255,255,0.35)');
+      shine.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = shine;
+      ctx.fillRect(0, 0, CARD_W, CARD_H);
+
+      // Крапинки
+      for (let i = 0; i < 220; i++) {
+        const x = Math.random() * CARD_W;
+        const y = Math.random() * CARD_H;
+        const r = Math.random() * 1.5 + 0.4;
+        ctx.fillStyle = Math.random() > 0.5 ? 'rgba(255,255,255,0.4)' : 'rgba(80,92,108,0.2)';
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Пунктирная рамка
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([7, 6]);
+      roundRectPath(ctx, 10, 10, CARD_W - 20, CARD_H - 20, 14);
+      ctx.stroke();
+      ctx.restore();
+
+      // Надписи
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = 'rgba(52, 62, 76, 0.9)';
+      ctx.font = `700 16px ${SCRATCH_FONT}`;
+      ctx.fillText('Сотри защитный слой', CARD_W / 2, CARD_H / 2 + 2);
+      ctx.fillStyle = 'rgba(52, 62, 76, 0.55)';
+      ctx.font = `600 11px ${SCRATCH_FONT}`;
+      ctx.fillText('пальцем или мышью', CARD_W / 2, CARD_H / 2 + 24);
+      ctx.font = `24px ${SCRATCH_FONT}`;
+      ctx.fillText('👆', CARD_W / 2, CARD_H / 2 - 26);
+    }
+
+    function resetScratchLayer() {
+      cardCleared = false;
+      isDrawing = false;
+      lastPoint = null;
+      lastCheckTime = 0;
+      canvas.classList.remove('cleared');
+      drawScratchLayer();
+    }
+
+    // Клиентские координаты → логические координаты карточки (320x200)
+    function getPoint(clientX, clientY) {
+      const rect = canvas.getBoundingClientRect();
+      return {
+        x: ((clientX - rect.left) / rect.width) * CARD_W,
+        y: ((clientY - rect.top) / rect.height) * CARD_H,
+      };
+    }
+
+    function scratchPoint(point) {
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.beginPath();
+      ctx.arc(point.x, point.y, BRUSH_RADIUS, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    function scratchSegment(from, to) {
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = BRUSH_RADIUS * 2;
+      ctx.beginPath();
+      ctx.moveTo(from.x, from.y);
+      ctx.lineTo(to.x, to.y);
+      ctx.stroke();
+    }
+
+    function getClearedPercent() {
+      const w = canvas.width;
+      const h = canvas.height;
+      if (!w || !h) return 0;
+      const data = ctx.getImageData(0, 0, w, h).data;
+      let transparent = 0;
+      let total = 0;
+      // Каждый 8-й пиксель: шаг 32 байта, проверяем альфа-канал
+      for (let i = 3; i < data.length; i += 32) {
+        if (data[i] < 64) transparent++;
+        total++;
+      }
+      return total ? (transparent / total) * 100 : 0;
+    }
+
+    // ===== Механика стирания =====
+    function onScratchStart(point) {
+      if (!state.card || cardCleared || isClearing) return false;
+      isDrawing = true;
+      lastPoint = point;
+      scratchPoint(point);
+      return true;
+    }
+
+    function onScratchMove(point) {
+      if (!isDrawing || cardCleared) return;
+      if (lastPoint) scratchSegment(lastPoint, point);
+      else scratchPoint(point);
+      lastPoint = point;
+      checkProgress(false);
+    }
+
+    function onScratchEnd() {
+      if (!isDrawing) return;
+      isDrawing = false;
+      lastPoint = null;
+      checkProgress(true);
+    }
+
+    function checkProgress(force) {
+      if (!state.card || cardCleared || isClearing) return;
+      const now = Date.now();
+      if (!force && now - lastCheckTime < 90) return;
+      lastCheckTime = now;
+      if (getClearedPercent() >= CLEAR_PERCENT) completeCard();
+    }
+
+    async function completeCard() {
+      if (cardCleared || isClearing || !state.card) return;
+      cardCleared = true;
+      isClearing = true;
+      isDrawing = false;
+      lastPoint = null;
+
+      const prize = state.card.prize;
+      state.balance += prize;
+      state.pity = prize >= BIG_PRIZE ? 0 : Math.min(PITY_LIMIT, state.pity + 1);
+      state.card = null;
+      saveState();
+
+      // Плавное исчезновение защитного слоя целиком
+      canvas.classList.add('cleared');
+      hapticSuccess();
+      updateUI();
+
+      await new Promise((resolve) => setTimeout(resolve, 420));
+
+      isClearing = false;
+      renderCardArea();
+      updateUI();
+    }
+
+    function bindScratchEvents() {
+      canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+      if (window.PointerEvent) {
+        canvas.addEventListener('pointerdown', (e) => {
+          if (e.pointerType === 'mouse' && e.button !== 0) return;
+          if (!onScratchStart(getPoint(e.clientX, e.clientY))) return;
+          try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+          e.preventDefault();
+        });
+        canvas.addEventListener('pointermove', (e) => {
+          if (!isDrawing) return;
+          onScratchMove(getPoint(e.clientX, e.clientY));
+          e.preventDefault();
+        });
+        const endHandler = () => { if (isDrawing) onScratchEnd(); };
+        canvas.addEventListener('pointerup', endHandler);
+        canvas.addEventListener('pointercancel', endHandler);
+        canvas.addEventListener('lostpointercapture', endHandler);
+      } else {
+        // Фолбэк для браузеров без Pointer Events: мышь + touch
+        canvas.addEventListener('mousedown', (e) => {
+          if (e.button === 0) onScratchStart(getPoint(e.clientX, e.clientY));
+        });
+        window.addEventListener('mousemove', (e) => {
+          if (isDrawing) onScratchMove(getPoint(e.clientX, e.clientY));
+        });
+        window.addEventListener('mouseup', () => { if (isDrawing) onScratchEnd(); });
+
+        canvas.addEventListener('touchstart', (e) => {
+          const t = e.changedTouches[0];
+          if (!t) return;
+          if (onScratchStart(getPoint(t.clientX, t.clientY))) e.preventDefault();
+        }, { passive: false });
+        canvas.addEventListener('touchmove', (e) => {
+          const t = e.changedTouches[0];
+          if (!t || !isDrawing) return;
+          onScratchMove(getPoint(t.clientX, t.clientY));
+          e.preventDefault();
+        }, { passive: false });
+        canvas.addEventListener('touchend', () => { if (isDrawing) onScratchEnd(); });
+        canvas.addEventListener('touchcancel', () => { if (isDrawing) onScratchEnd(); });
+      }
+
+      // Не даём странице скроллиться/зумиться при стирании пальцем
+      canvas.addEventListener('touchstart', (e) => {
+        if (state.card && !cardCleared) e.preventDefault();
+      }, { passive: false });
+      canvas.addEventListener('touchmove', (e) => {
+        if (state.card && !cardCleared) e.preventDefault();
+      }, { passive: false });
+    }
+
+    // ===== Действия игрока =====
+    async function startNewCard() {
+      if (isRequesting || isClearing || state.card || state.energy <= 0) return;
+      isRequesting = true;
+      updateUI();
+
+      try {
+        // Сервер (имитация) сам спишет 1 энергию и вернёт приз
+        const result = await requestCardFromServer();
+        state.card = { prize: result.prize };
+        saveState();
+        renderCardArea();
+      } catch (err) {
+        if (err && err.message === 'NOT_ENOUGH_ENERGY') {
+          notify('Энергия закончилась. +1 карта восстанавливается каждые 5 минут.');
+        } else {
+          notify('Не удалось получить карту. Попробуй ещё раз.');
+        }
+      } finally {
+        isRequesting = false;
+        saveState();
+        updateUI();
+      }
+    }
+
+    function tickEnergy() {
+      if (applyEnergyRegen()) {
+        saveState();
+        updateEnergyUI();
+        updateButtonUI();
+      } else {
+        updateTimerUI();
+      }
+    }
+
+    function onPlusClick() {
+      notify(`Энергия восстанавливается сама: +1 карта каждые 5 минут (максимум ${MAX_ENERGY}). Пополнение за монеты появится позже.`);
+    }
+
+    // ===== Старт =====
+    async function init() {
+      initTelegram();
+      const hasSaved = loadState();
+
+      setupCanvasSize();
+      bindScratchEvents();
+      newCardBtn.addEventListener('click', startNewCard);
+      plusBtn.addEventListener('click', onPlusClick);
+
+      if (hasSaved) {
+        applyEnergyRegen();
+        renderCardArea();
+        updateUI();
+        saveState();
+      } else {
+        state.lastRegen = Date.now();
+        updateUI();
+        await startNewCard(); // первая карта (списывает 1 энергию)
+      }
+
+      setInterval(tickEnergy, 500);
+    }
+
+    init();
+  })();
+  </script>
+</body>
+</html>
