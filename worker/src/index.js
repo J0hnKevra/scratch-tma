@@ -637,10 +637,35 @@ async function handleInvoice(request, env) {
 }
 
 /**
+ * Уведомление администратора в личку о successful_payment.
+ * Текст без parse_mode (обычный текст), чтобы спецсимволы в имени не ломали отправку.
+ * Любая ошибка отправки глотается: платёж уже начислен, вебхук должен ответить 200.
+ */
+async function notifyAdminPurchase(env, { userId, buyer, itemKey, prize }) {
+  try {
+    if (!env || !env.ADMIN_USER_ID || !env.BOT_TOKEN) return;
+    const firstName = buyer && typeof buyer.first_name === 'string' ? buyer.first_name.trim() : '';
+    const username = buyer && typeof buyer.username === 'string' ? buyer.username.trim() : '';
+    let playerName = firstName || 'Игрок';
+    if (username) playerName += ` (@${username})`;
+    const lines = [
+      '💰 Новая покупка Stars!',
+      `👤 Игрок: ${playerName} (ID: ${userId})`,
+      itemKey === 'gold_card'
+        ? '🎁 Товар: Золотая карта (5 ⭐)'
+        : '🎁 Товар: Полный запас энергии (+5) (3 ⭐)',
+    ];
+    if (itemKey === 'gold_card') lines.push(`🏆 Выпал приз: ${prize} монет`);
+    await tgApi(env, 'sendMessage', { chat_id: env.ADMIN_USER_ID, text: lines.join('\n') });
+  } catch (err) { /* сбой уведомления не должен ломать платёж */ }
+}
+
+/**
  * Начисление товара по successful_payment с идемпотентностью:
  * повторный вебхук с тем же telegram_payment_charge_id ничего не начисляет.
+ * buyer — update.message.from (first_name/username) для уведомления админу.
  */
-async function processSuccessfulPayment(env, payment) {
+async function processSuccessfulPayment(env, payment, buyer) {
   if (!env || !env.DB) return { credited: false, error: 'server_not_configured' };
 
   const chargeId = typeof payment.telegram_payment_charge_id === 'string' ? payment.telegram_payment_charge_id : '';
@@ -687,6 +712,7 @@ async function processSuccessfulPayment(env, payment) {
         .bind(userId, 'Игрок', MAX_ENERGY, now, now, now)
         .run();
       await trackEvent(env.DB, userId, `purchase:${itemKey}`, now);
+      await notifyAdminPurchase(env, { userId, buyer, itemKey, prize: null });
       return { credited: true, item: itemKey, energy: MAX_ENERGY };
     }
 
@@ -706,6 +732,7 @@ async function processSuccessfulPayment(env, payment) {
       .bind(userId, 'Игрок', prize, MAX_ENERGY, now, prize, now, now)
       .run();
     await trackEvent(env.DB, userId, `purchase:${itemKey}`, now);
+    await notifyAdminPurchase(env, { userId, buyer, itemKey, prize });
     return { credited: true, item: itemKey, prize };
   } catch (err) {
     // Начисление не прошло — снимаем отметку, чтобы повтор вебхука мог доначислить
@@ -748,7 +775,8 @@ async function handleWebhook(request, env) {
 
     const payment = update.message && update.message.successful_payment;
     if (payment) {
-      const result = await processSuccessfulPayment(env, payment);
+      const buyer = (update.message && update.message.from) || null;
+      const result = await processSuccessfulPayment(env, payment, buyer);
       return json({ ok: true, ...result }, 200, request);
     }
   } catch (err) {
