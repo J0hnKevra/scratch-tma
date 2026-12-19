@@ -1,0 +1,8 @@
+# Локальное состояние wrangler (кэш, tmp) — не коммитим
+.wrangler/
+
+# Локальные секреты (если появятся для `wrangler dev`)
+.dev.vars
+.env
+
+node_modules/

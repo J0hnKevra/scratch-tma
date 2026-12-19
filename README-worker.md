@@ -3,7 +3,7 @@
 ## Состав
 
 - `worker/wrangler.toml` — конфиг воркера и привязка D1 (`binding = "DB"`)
-- `worker/schema.sql` — таблица `players` (+ индекс под лидерборд)
+- `worker/schema.sql` — таблицы `players` (+ индекс под лидерборд) и `processed_payments` (идемпотентность платежей)
 - `worker/src/index.js` — API на чистом JS, без зависимостей (Web Crypto, D1)
 
 ## Требования
@@ -83,10 +83,13 @@ preflight `OPTIONS` обрабатывается (204).
 | Метод | Путь | Ответ |
 |---|---|---|
 | POST | `/api/scratch` | `{ prize, energy, pity_counter, balance }` — списывает 1 энергию, выбирает приз и сразу начисляет его на баланс; при 0 энергии — `400 { error: "no_energy" }` |
-| GET | `/api/state` | `{ balance, energy, pity_counter, last_regen, card_active, current_prize }` |
+| GET | `/api/state` | `{ balance, energy, pity_counter, last_regen, card_active, current_prize, last_gold_prize }` |
 | GET | `/api/leaderboard` | `{ leaderboard: [{ user_id, first_name, balance }] }` — топ-50 по `balance DESC` |
+| POST | `/api/invoice` | `{ ok: true, invoice_link }` — ссылка на оплату Telegram Stars; тело `{ initData, item }`, `item` ∈ `gold_card` \| `energy_pack` |
+| POST | `/api/webhook` | `200 { ok: true, credited, ... }` — вебхук Telegram (без `initData`, проверяется `X-Telegram-Bot-Api-Secret-Token`) |
 
-Ошибки: `401 { error: "invalid_init_data" }`, `400 { error: "no_energy" }`,
+Ошибки: `401 { error: "invalid_init_data" }`, `400 { error: "no_energy" }`, `400 { error: "invalid_item" }`,
+`403 { error: "forbidden" }` (неверный секрет вебхука), `502 { ok: false, error: "telegram_error", description }`,
 `500 { error: "server_not_configured" }` (не заданы `BOT_TOKEN`/`DB`), `404 { error: "not_found" }`.
 
 Из тела `POST /api/scratch` берётся ТОЛЬКО `initData`; любые другие поля (`balance`, `prize`, `energy`…)
@@ -98,12 +101,70 @@ preflight `OPTIONS` обрабатывается (204).
 - pity: 8 карт подряд с призом < 200 → следующая гарантированно ≥ 200 и счётчик сбрасывается;
 - баланс увеличивается в `/api/scratch` строго на выпавший приз; `card_active` и `current_prize` всегда сбрасываются в 0/NULL.
 
+## Платежи Telegram Stars (XTR)
+
+Товары заданы в `INVOICE_ITEMS` в начале `worker/src/index.js`:
+
+| `item` | Название | Цена (XTR) | Что даёт |
+|---|---|---|---|
+| `gold_card` | Золотая скретч-карта | 5 | приз 200 / 1000 / 5000 (как при сработавшем pity) сразу на баланс; обычный `pity_counter` и энергия не меняются, приз пишется в `players.last_gold_prize` |
+| `energy_pack` | Полный запас энергии (+5) | 3 | `energy = 5`, `last_regen = now` |
+
+Поток оплаты:
+1. Фронтенд вызывает `POST /api/invoice` с `{ initData, item }` → `{ ok: true, invoice_link }`.
+   Воркер сам формирует `createInvoiceLink` (`currency: "XTR"`, `provider_token: ""`,
+   `payload: JSON.stringify({ user_id, item })`, `prices: [{ label, amount }]`); любые другие поля тела игнорируются.
+2. Telegram присылает на `POST /api/webhook` `pre_checkout_query` → воркер отвечает
+   `answerPreCheckoutQuery { pre_checkout_query_id, ok: true }`.
+3. После оплаты Telegram присылает `message.successful_payment` → воркер начисляет товар и отвечает `200 OK`.
+   Начисление идемпотентно: `telegram_payment_charge_id` пишется в `processed_payments` (`PRIMARY KEY`),
+   повтор вебхука с тем же charge_id возвращает `200 { ok: true, credited: false, duplicate: true }` и ничего не начисляет.
+   Если запись в `players` не удалась — отметка в `processed_payments` снимается, чтобы повтор вебхука мог доначислить.
+
+### Миграция существующей БД
+
+Схема в `worker/schema.sql` уже содержит `players.last_gold_prize` и `processed_payments`.
+Для базы, созданной до появления платежей, выполни один раз:
+
+```powershell
+cd worker
+wrangler d1 execute scratch-tma --remote --command "ALTER TABLE players ADD COLUMN last_gold_prize INTEGER"
+wrangler d1 execute scratch-tma --remote --command "CREATE TABLE IF NOT EXISTS processed_payments (charge_id TEXT PRIMARY KEY, user_id INTEGER, item TEXT, created_at INTEGER)"
+```
+
+### Секрет вебхука и регистрация вебхука
+
+```powershell
+cd worker
+# Сгенерировать случайную строку (в Windows PowerShell; команды openssl обычно нет):
+$b = New-Object byte[] 24; [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+$secret = -join ($b | ForEach-Object { $_.ToString('x2') }); $secret
+# Поставить секрет: в приглашении вставить выведенную hex-строку (48 символов)
+wrangler secret put WEBHOOK_SECRET
+wrangler deploy
+```
+
+Важно: `secret_token` Telegram допускает только `A-Z a-z 0-9 _ -` (1–256 символов).
+Секрет в воркере и в `setWebhook` должен совпадать символ в символ — один и тот же hex-хэш без пробелов.
+Проверка: `POST /api/webhook` с заголовком `X-Telegram-Bot-Api-Secret-Token: <секрет>` и телом `{}`
+должен вернуть `200 {"ok":true}`, с неверным заголовком — `403 {"error":"forbidden"}`.
+
+Затем зарегистрировать вебхук в Telegram (в браузере), передав тот же секрет:
+
+```
+https://api.telegram.org/bot<BOT_TOKEN>/setWebhook?url=https://scratch-tma-api.kevraivan03.workers.dev/api/webhook&secret_token=<WEBHOOK_SECRET>&allowed_updates=["pre_checkout_query","message"]
+```
+
+Если `WEBHOOK_SECRET` задан, при несовпадении заголовка `X-Telegram-Bot-Api-Secret-Token` возвращается `403 { error: "forbidden" }`.
+Если не задан — вебхук принимает запросы без проверки (удобно для отладки, но небезопасно: любой может прислать
+фейковый `successful_payment`, поэтому на продакшене секрет обязателен).
+
 ## Подключение фронтенда (`index.html`)
 
-Фронтенд уже подключён к воркеру. Осталось только заменить плейсхолдер в константе:
+Фронтенд уже подключён к воркеру:
 
 ```js
-const API_BASE = 'https://scratch-tma-api.ВАШ_САБДОМЕН.workers.dev'; // → свой subdomain
+const API_BASE = 'https://scratch-tma-api.kevraivan03.workers.dev';
 ```
 
 Как это работает:

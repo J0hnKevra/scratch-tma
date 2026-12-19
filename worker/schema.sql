@@ -10,9 +10,23 @@ CREATE TABLE IF NOT EXISTS players (
   pity_counter INTEGER NOT NULL DEFAULT 0,
   current_prize INTEGER,
   card_active INTEGER NOT NULL DEFAULT 0,
+  last_gold_prize INTEGER,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
 
+-- Если таблица players уже была создана без колонки last_gold_prize (платежи Stars),
+-- выполни один раз вручную:
+--   ALTER TABLE players ADD COLUMN last_gold_prize INTEGER;
+
 -- Ускоряет лидерборд (ORDER BY balance DESC)
 CREATE INDEX IF NOT EXISTS idx_players_balance ON players (balance DESC);
+
+-- Обработанные платежи Telegram Stars: идемпотентность вебхука
+-- (повторный successful_payment с тем же charge_id не начисляется)
+CREATE TABLE IF NOT EXISTS processed_payments (
+  charge_id TEXT PRIMARY KEY,
+  user_id INTEGER,
+  item TEXT,
+  created_at INTEGER
+);

@@ -61,6 +61,7 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      flex-wrap: wrap;
       gap: 8px;
     }
     .pill {
@@ -104,6 +105,16 @@
       transition: transform 0.12s ease;
     }
     .plus-btn:active { transform: scale(0.92); }
+    .plus-btn:disabled { opacity: 0.45; cursor: default; box-shadow: none; }
+    .top-btn {
+      border: none;
+      cursor: pointer;
+      font-size: 13px;
+      padding: 7px 11px;
+      color: var(--text);
+      transition: transform 0.12s ease;
+    }
+    .top-btn:active { transform: scale(0.96); }
     /* ---- Центр: карточка ---- */
     .center {
       flex: 1;
@@ -192,7 +203,112 @@
     }
     .new-card-btn:active:not(:disabled) { transform: scale(0.98); }
     .new-card-btn:disabled { opacity: 0.45; cursor: default; box-shadow: none; filter: saturate(0.7); }
+    .gold-card-btn {
+      width: 100%;
+      margin-top: 10px;
+      padding: 13px 16px;
+      border: none;
+      border-radius: 16px;
+      font-size: 15px;
+      font-weight: 700;
+      background: linear-gradient(135deg, #ffd166, #f59e0b);
+      color: #4a2a00;
+      cursor: pointer;
+      box-shadow: 0 6px 18px rgba(245, 158, 11, 0.25), inset 0 0 0 1px rgba(255, 255, 255, 0.35);
+      transition: transform 0.12s ease, opacity 0.2s ease, filter 0.2s ease;
+    }
+    .gold-card-btn:active:not(:disabled) { transform: scale(0.98); }
+    .gold-card-btn:disabled { opacity: 0.5; cursor: default; box-shadow: none; filter: saturate(0.7); }
     .btn-hint { margin-top: 8px; min-height: 16px; text-align: center; font-size: 12px; font-weight: 500; color: var(--hint); }
+
+    /* ---- Шторка «Топ игроков» ---- */
+    .lb-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 20;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      background: rgba(0, 0, 0, 0.45);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.22s ease;
+    }
+    .lb-backdrop.open { opacity: 1; pointer-events: auto; }
+    .lb-sheet {
+      width: 100%;
+      max-width: 480px;
+      max-height: 76vh;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg2);
+      color: var(--text);
+      border-radius: 20px 20px 0 0;
+      padding: 14px 14px calc(14px + env(safe-area-inset-bottom));
+      box-shadow: 0 -12px 32px rgba(0, 0, 0, 0.28);
+      transform: translateY(100%);
+      transition: transform 0.24s ease;
+    }
+    .lb-backdrop.open .lb-sheet { transform: translateY(0); }
+    .lb-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 4px 10px; }
+    .lb-title { font-size: 16px; font-weight: 800; }
+    .lb-close {
+      width: 32px;
+      height: 32px;
+      border: none;
+      border-radius: 50%;
+      background: var(--bg);
+      color: var(--hint);
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: 0 0 auto;
+    }
+    .lb-close:active { transform: scale(0.92); }
+    .lb-body {
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding-bottom: 2px;
+    }
+    .lb-state { padding: 18px 8px; text-align: center; font-size: 14px; font-weight: 600; color: var(--hint); }
+    .lb-retry {
+      margin-top: 10px;
+      border: none;
+      border-radius: 999px;
+      padding: 8px 16px;
+      background: var(--button);
+      color: var(--button-text);
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .lb-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: var(--bg);
+      font-size: 14px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      flex: 0 0 auto;
+    }
+    .lb-row.is-me {
+      background: rgba(46, 166, 255, 0.14);
+      box-shadow: inset 0 0 0 1.5px var(--button);
+    }
+    .lb-rank { min-width: 34px; text-align: center; color: var(--hint); font-weight: 700; flex: 0 0 auto; }
+    .lb-rank.medal { font-size: 18px; }
+    .lb-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .lb-row.is-me .lb-name { font-weight: 800; }
+    .lb-bal { flex: 0 0 auto; font-weight: 700; white-space: nowrap; }
 
     .toast {
       position: fixed;
@@ -222,6 +338,7 @@
         <span class="icon">🪙</span>
         <span id="balance">0</span>
       </div>
+      <button class="pill top-btn" id="topBtn" type="button" aria-label="Топ игроков">🏆 Топ</button>
       <div class="energy-group">
         <div class="pill energy-pill" title="Энергия">
           <span class="icon">⚡</span>
@@ -256,8 +373,19 @@
 
     <footer class="bottom">
       <button class="new-card-btn" id="newCardBtn" type="button" disabled>Новая карта</button>
+      <button class="gold-card-btn" id="goldCardBtn" type="button">✨ Золотая карта (5 ⭐)</button>
       <div class="btn-hint" id="btnHint">Стоимость: 1 энергия ⚡</div>
     </footer>
+  </div>
+
+  <div class="lb-backdrop" id="lbBackdrop" aria-hidden="true">
+    <div class="lb-sheet" role="dialog" aria-modal="true" aria-labelledby="lbTitle">
+      <div class="lb-head">
+        <div class="lb-title" id="lbTitle">🏆 Топ-50 игроков</div>
+        <button class="lb-close" id="lbClose" type="button" aria-label="Закрыть">✕</button>
+      </div>
+      <div class="lb-body" id="lbBody"></div>
+    </div>
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -295,6 +423,11 @@
     const energyCountEl = $('energyCount');
     const regenTimerEl = $('regenTimer');
     const plusBtn = $('plusBtn');
+    const topBtn = $('topBtn');
+    const goldCardBtn = $('goldCardBtn');
+    const lbBackdrop = $('lbBackdrop');
+    const lbBody = $('lbBody');
+    const lbClose = $('lbClose');
     const cardWrap = $('cardWrap');
     const prizeLayer = $('prizeLayer');
     const prizeIconEl = $('prizeIcon');
@@ -322,6 +455,10 @@
     let isRequesting = false; // идёт запрос карты
     let cardCleared = false;  // текущая карта уже открыта
     let toastTimer = null;
+    let isPurchasing = false;        // идёт запрос счёта / ожидание оплаты
+    let lastServerGoldPrize = null;  // last_gold_prize из последнего /api/state
+    let lbRequestId = 0;             // защита от гонки запросов лидерборда
+    let lbOpened = false;            // шторка топа открыта
 
     // ===== localStorage =====
     function loadState() {
@@ -446,6 +583,8 @@
         state.pity = Math.min(PITY_LIMIT, Math.max(0, Math.floor(Number(data.pity_counter)) || 0));
         // last_regen приходит в секундах Unix
         state.lastRegen = (Number(data.last_regen) || Math.floor(Date.now() / 1000)) * 1000;
+        // Приз последней оплаченной золотой карты (для праздничного toast)
+        lastServerGoldPrize = typeof data.last_gold_prize === 'number' ? data.last_gold_prize : null;
         return true;
       } catch (err) {
         return false;
@@ -573,11 +712,17 @@
       btnHintEl.textContent = hint;
     }
 
+    function updatePurchaseUI() {
+      goldCardBtn.disabled = isPurchasing;
+      plusBtn.disabled = isPurchasing;
+    }
+
     function updateUI() {
       updateBalanceUI();
       updateEnergyUI();
       updatePityUI();
       updateButtonUI();
+      updatePurchaseUI();
     }
 
     // ===== Отрисовка карточки =====
@@ -919,8 +1064,195 @@
       }
     }
 
+    // ===== Покупки за Telegram Stars =====
+    /** POST /api/invoice → invoice_link (цена и состав задаются только на сервере) */
+    async function createInvoice(item) {
+      const res = await fetch(`${API_BASE}/api/invoice`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ initData: getInitData(), item }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.status === 401) {
+        showToast('Ошибка авторизации');
+        return null;
+      }
+      if (res.status === 400 && data && data.error === 'invalid_item') {
+        showToast('Товар недоступен');
+        return null;
+      }
+      if (!res.ok || !data || !data.ok || typeof data.invoice_link !== 'string') {
+        throw new Error('INVOICE_ERROR');
+      }
+      return data.invoice_link;
+    }
+
+    /**
+     * Обновление состояния после оплаты. Если открыта неотскрэтченная карта,
+     * её приз и pity уже учтены сервером — не спойлерим их до стирания слоя.
+     */
+    async function refreshAfterPurchase() {
+      const hadPending = Boolean(state.card && state.pending);
+      const shownPity = state.pity;
+      const cardPrize = state.card ? state.card.prize : 0;
+
+      const ok = await loadStateFromServer();
+      if (!ok) return;
+
+      if (hadPending) {
+        state.pending = { balance: state.balance, pity: state.pity };
+        state.balance = Math.max(0, state.balance - cardPrize);
+        state.pity = shownPity;
+      }
+      applyEnergyRegen();
+      saveState();
+      updateUI();
+    }
+
+    async function handleInvoiceStatus(status, item) {
+      if (status === 'paid') {
+        hapticSuccess();
+        await refreshAfterPurchase();
+        if (item === 'gold_card') {
+          showToast(lastServerGoldPrize
+            ? `🎉 Золотая карта: +${formatNumber(lastServerGoldPrize)} монет!`
+            : '🎉 Золотая карта оплачена!');
+        } else {
+          showToast('🎉 Энергия восстановлена: 5/5 ⚡');
+        }
+      } else if (status === 'cancelled') {
+        showToast('Оплата отменена');
+      } else if (status === 'failed') {
+        showToast('Оплата не прошла');
+      }
+    }
+
+    async function buyItem(item) {
+      if (isPurchasing) return;
+      if (!isServerMode()) {
+        notify('Покупки доступны только внутри Telegram');
+        return;
+      }
+      const tg = window.Telegram && window.Telegram.WebApp;
+      if (!tg || typeof tg.openInvoice !== 'function') {
+        notify('Оплата недоступна в этой версии Telegram');
+        return;
+      }
+      isPurchasing = true;
+      updatePurchaseUI();
+      try {
+        const link = await createInvoice(item);
+        if (!link) return;
+        tg.openInvoice(link, (status) => {
+          isPurchasing = false;
+          updatePurchaseUI();
+          handleInvoiceStatus(status, item).catch(() => {});
+        });
+      } catch (err) {
+        showToast('Не удалось создать счёт на оплату');
+      } finally {
+        isPurchasing = false;
+        updatePurchaseUI();
+      }
+    }
+
+    function onGoldCardClick() {
+      buyItem('gold_card');
+    }
+
     function onPlusClick() {
-      notify(`Энергия восстанавливается сама: +1 карта каждые 5 минут (максимум ${MAX_ENERGY}). Пополнение за монеты появится позже.`);
+      if (state.energy >= MAX_ENERGY) {
+        showToast('Энергия уже на максимуме ⚡');
+        return;
+      }
+      buyItem('energy_pack');
+    }
+
+    // ===== Лидерборд (шторка «Топ-50») =====
+    function getTelegramUserId() {
+      const tg = window.Telegram && window.Telegram.WebApp;
+      const user = tg && tg.initDataUnsafe && tg.initDataUnsafe.user;
+      return user && typeof user.id === 'number' ? user.id : null;
+    }
+
+    function openLeaderboard() {
+      lbOpened = true;
+      lbBackdrop.classList.add('open');
+      lbBackdrop.setAttribute('aria-hidden', 'false');
+      loadLeaderboard();
+    }
+
+    function closeLeaderboard() {
+      lbOpened = false;
+      lbBackdrop.classList.remove('open');
+      lbBackdrop.setAttribute('aria-hidden', 'true');
+    }
+
+    function setLbMessage(text, withRetry) {
+      lbBody.textContent = '';
+      const box = document.createElement('div');
+      box.className = 'lb-state';
+      box.textContent = text;
+      if (withRetry) {
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'lb-retry';
+        retry.textContent = 'Повторить';
+        retry.addEventListener('click', loadLeaderboard);
+        box.appendChild(document.createElement('br'));
+        box.appendChild(retry);
+      }
+      lbBody.appendChild(box);
+    }
+
+    function renderLeaderboard(list) {
+      lbBody.textContent = '';
+      if (!list.length) {
+        setLbMessage('Пока никто не играл — стань первым!', false);
+        return;
+      }
+      const myId = getTelegramUserId();
+      const medals = ['🥇', '🥈', '🥉'];
+      const frag = document.createDocumentFragment();
+      list.forEach((row, index) => {
+        const place = index + 1;
+        const userId = Number(row && row.user_id);
+        const item = document.createElement('div');
+        item.className = 'lb-row' + (myId !== null && userId === myId ? ' is-me' : '');
+
+        const rank = document.createElement('div');
+        rank.className = 'lb-rank' + (place <= 3 ? ' medal' : '');
+        rank.textContent = place <= 3 ? medals[place - 1] : String(place);
+
+        const name = document.createElement('div');
+        name.className = 'lb-name';
+        name.textContent = row && row.first_name ? String(row.first_name) : 'Игрок';
+
+        const bal = document.createElement('div');
+        bal.className = 'lb-bal';
+        bal.textContent = `🪙 ${formatNumber(Number(row && row.balance) || 0)}`;
+
+        item.appendChild(rank);
+        item.appendChild(name);
+        item.appendChild(bal);
+        frag.appendChild(item);
+      });
+      lbBody.appendChild(frag);
+    }
+
+    async function loadLeaderboard() {
+      const reqId = ++lbRequestId;
+      setLbMessage('Загружаем…', false);
+      try {
+        const res = await fetch(`${API_BASE}/api/leaderboard`);
+        if (!res.ok) throw new Error('LB_HTTP');
+        const data = await res.json();
+        if (reqId !== lbRequestId) return; // ответ на устаревший запрос
+        renderLeaderboard(Array.isArray(data && data.leaderboard) ? data.leaderboard : []);
+      } catch (err) {
+        if (reqId !== lbRequestId) return;
+        setLbMessage('Не удалось загрузить топ', true);
+      }
     }
 
     // ===== Старт =====
@@ -930,6 +1262,15 @@
       bindScratchEvents();
       newCardBtn.addEventListener('click', startNewCard);
       plusBtn.addEventListener('click', onPlusClick);
+      goldCardBtn.addEventListener('click', onGoldCardClick);
+      topBtn.addEventListener('click', openLeaderboard);
+      lbClose.addEventListener('click', closeLeaderboard);
+      lbBackdrop.addEventListener('click', (e) => {
+        if (e.target === lbBackdrop) closeLeaderboard();
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && lbOpened) closeLeaderboard();
+      });
 
       if (isServerMode()) {
         // Telegram: подтягиваем баланс, энергию (last_regen) и pity с сервера;

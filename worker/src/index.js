@@ -6,6 +6,8 @@
  *   POST /api/scratch      — открыть карту: списать 1 энергию, выдать приз и сразу начислить его на баланс
  *   GET  /api/state        — текущее состояние игрока
  *   GET  /api/leaderboard  — топ-50 игроков по балансу
+ *   POST /api/invoice      — создать ссылку на оплату Telegram Stars (XTR) для товара item
+ *   POST /api/webhook      — вебхук Telegram: pre_checkout_query и successful_payment
  */
 
 const MAX_ENERGY = 5;
@@ -24,9 +26,27 @@ const PRIZE_TABLE = [
 ];
 const BIG_PRIZE_TABLE = PRIZE_TABLE.filter((item) => item.prize >= BIG_PRIZE);
 
+// Товары для оплаты Telegram Stars (валюта XTR, цены в звёздах)
+const INVOICE_ITEMS = {
+  gold_card: {
+    title: 'Золотая скретч-карта',
+    description: 'Гарантированный приз от 200 до 5000 монет',
+    amount: 5,
+  },
+  energy_pack: {
+    title: 'Полный запас энергии (+5)',
+    description: 'Мгновенное восстановление 5 карт',
+    amount: 3,
+  },
+};
+
+function hasItem(key) {
+  return typeof key === 'string' && Object.prototype.hasOwnProperty.call(INVOICE_ITEMS, key);
+}
+
 // Белый список Origin для CORS (Telegram Mini App открывается с этих доменов)
 const ALLOWED_ORIGINS = [
-  'https://j0hnkevra.github.io/scratch-tma',
+  'https://j0hnkevra.github.io',
   'http://localhost:8000',
   'http://127.0.0.1:5500',
 ];
@@ -302,6 +322,23 @@ function envReady(env) {
 }
 
 /**
+ * Вызов Telegram Bot API: POST https://api.telegram.org/bot<token>/<method>.
+ * Возвращает распарсенный JSON ответа (или null, если тело не JSON).
+ */
+async function tgApi(env, method, payload) {
+  const res = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  try {
+    return await res.json();
+  } catch (err) {
+    return null;
+  }
+}
+
+/**
  * POST /api/scratch — открыть карту.
  * Из тела запроса берётся ТОЛЬКО initData, любые другие поля (balance, prize, energy…) игнорируются.
  * Приз выбирается на сервере и сразу начисляется на баланс в D1; карта считается закрытой
@@ -362,6 +399,7 @@ async function handleState(request, env) {
     last_regen: player.last_regen,
     card_active: player.card_active,
     current_prize: player.current_prize,
+    last_gold_prize: player.last_gold_prize == null ? null : player.last_gold_prize,
   }, 200, request);
 }
 
@@ -378,6 +416,169 @@ async function handleLeaderboard(request, env) {
   return json({ leaderboard: results || [] }, 200, request);
 }
 
+// ===== Платежи Telegram Stars (XTR) =====
+/**
+ * POST /api/invoice — создать ссылку на оплату товара.
+ * Из тела берутся ТОЛЬКО initData и item ("gold_card" | "energy_pack");
+ * цены, title, amount и payload формируются на сервере.
+ */
+async function handleInvoice(request, env) {
+  if (!envReady(env)) return json({ error: 'server_not_configured' }, 500, request);
+
+  let body = null;
+  try {
+    body = await request.json();
+  } catch (err) { body = null; }
+
+  const initData = (body && typeof body.initData === 'string' && body.initData)
+    || request.headers.get('X-Telegram-Init-Data') || '';
+  const user = await verifyInitData(initData, env.BOT_TOKEN);
+  if (!user) return json({ error: 'invalid_init_data' }, 401, request);
+
+  const itemKey = body && typeof body.item === 'string' ? body.item : '';
+  if (!hasItem(itemKey)) return json({ error: 'invalid_item' }, 400, request);
+
+  const item = INVOICE_ITEMS[itemKey];
+  const data = await tgApi(env, 'createInvoiceLink', {
+    title: item.title,
+    description: item.description,
+    payload: JSON.stringify({ user_id: user.id, item: itemKey }),
+    currency: 'XTR',
+    provider_token: '',
+    prices: [{ label: item.title, amount: item.amount }],
+  });
+
+  if (!data || !data.ok || !data.result) {
+    return json({
+      ok: false,
+      error: 'telegram_error',
+      description: (data && data.description) || 'createInvoiceLink failed',
+    }, 502, request);
+  }
+
+  return json({ ok: true, invoice_link: data.result }, 200, request);
+}
+
+/**
+ * Начисление товара по successful_payment с идемпотентностью:
+ * повторный вебхук с тем же telegram_payment_charge_id ничего не начисляет.
+ */
+async function processSuccessfulPayment(env, payment) {
+  if (!env || !env.DB) return { credited: false, error: 'server_not_configured' };
+
+  const chargeId = typeof payment.telegram_payment_charge_id === 'string' ? payment.telegram_payment_charge_id : '';
+  if (!chargeId) return { credited: false, error: 'no_charge_id' };
+
+  let payload = null;
+  try {
+    payload = JSON.parse(payment.invoice_payload || '');
+  } catch (err) { payload = null; }
+
+  const userId = Number(payload && payload.user_id);
+  const itemKey = payload && typeof payload.item === 'string' ? payload.item : '';
+  if (!Number.isFinite(userId) || userId <= 0 || !hasItem(itemKey)) {
+    return { credited: false, error: 'bad_payload' };
+  }
+
+  const now = nowSec();
+
+  // Идемпотентность: charge_id — первичный ключ, дубль даёт changes = 0
+  const inserted = await env.DB
+    .prepare(
+      `INSERT INTO processed_payments (charge_id, user_id, item, created_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(charge_id) DO NOTHING`
+    )
+    .bind(chargeId, userId, itemKey, now)
+    .run();
+  const changes = Number(inserted && inserted.meta && inserted.meta.changes) || 0;
+  if (changes === 0) return { credited: false, duplicate: true };
+
+  try {
+    if (itemKey === 'energy_pack') {
+      // Полный запас энергии; заодно создаёт игрока, если строки ещё нет
+      await env.DB
+        .prepare(
+          `INSERT INTO players
+             (user_id, first_name, balance, energy, last_regen, pity_counter, current_prize, card_active, created_at, updated_at)
+           VALUES (?, ?, 0, ?, ?, 0, NULL, 0, ?, ?)
+           ON CONFLICT(user_id) DO UPDATE SET
+             energy = excluded.energy,
+             last_regen = excluded.last_regen,
+             updated_at = excluded.updated_at`
+        )
+        .bind(userId, 'Игрок', MAX_ENERGY, now, now, now)
+        .run();
+      return { credited: true, item: itemKey, energy: MAX_ENERGY };
+    }
+
+    // gold_card: приз как при сработавшем pity — гарантированно >= 200 (200 / 1000 / 5000)
+    const prize = weightedPick(BIG_PRIZE_TABLE);
+    // Баланс прибавляем атомарно; обычный pity_counter и энергию игрока не трогаем
+    await env.DB
+      .prepare(
+        `INSERT INTO players
+           (user_id, first_name, balance, energy, last_regen, pity_counter, current_prize, card_active, last_gold_prize, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 0, NULL, 0, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           balance = players.balance + excluded.balance,
+           last_gold_prize = excluded.last_gold_prize,
+           updated_at = excluded.updated_at`
+      )
+      .bind(userId, 'Игрок', prize, MAX_ENERGY, now, prize, now, now)
+      .run();
+    return { credited: true, item: itemKey, prize };
+  } catch (err) {
+    // Начисление не прошло — снимаем отметку, чтобы повтор вебхука мог доначислить
+    try {
+      await env.DB.prepare('DELETE FROM processed_payments WHERE charge_id = ?').bind(chargeId).run();
+    } catch (e) { /* ignore */ }
+    return { credited: false, error: 'credit_failed' };
+  }
+}
+
+/**
+ * POST /api/webhook — публичный вебхук Telegram (без initData).
+ * Если задан env.WEBHOOK_SECRET — требует совпадения X-Telegram-Bot-Api-Secret-Token.
+ * Отвечает 200 OK на любые апдейты, чтобы Telegram не повторял доставку.
+ */
+async function handleWebhook(request, env) {
+  if (env && env.WEBHOOK_SECRET) {
+    const secret = request.headers.get('X-Telegram-Bot-Api-Secret-Token') || '';
+    if (!timingSafeEqual(secret, String(env.WEBHOOK_SECRET))) {
+      return json({ error: 'forbidden' }, 403, request);
+    }
+  }
+
+  let update = null;
+  try {
+    update = await request.json();
+  } catch (err) { update = null; }
+  if (!update || typeof update !== 'object') return json({ ok: true }, 200, request);
+
+  try {
+    if (update.pre_checkout_query && update.pre_checkout_query.id) {
+      if (env && env.BOT_TOKEN) {
+        await tgApi(env, 'answerPreCheckoutQuery', {
+          pre_checkout_query_id: update.pre_checkout_query.id,
+          ok: true,
+        });
+      }
+      return json({ ok: true }, 200, request);
+    }
+
+    const payment = update.message && update.message.successful_payment;
+    if (payment) {
+      const result = await processSuccessfulPayment(env, payment);
+      return json({ ok: true, ...result }, 200, request);
+    }
+  } catch (err) {
+    return json({ ok: true }, 200, request);
+  }
+
+  return json({ ok: true }, 200, request);
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -392,6 +593,8 @@ export default {
       if (path === '/api/scratch' && request.method === 'POST') return await handleScratch(request, env);
       if (path === '/api/state' && request.method === 'GET') return await handleState(request, env);
       if (path === '/api/leaderboard' && request.method === 'GET') return await handleLeaderboard(request, env);
+      if (path === '/api/invoice' && request.method === 'POST') return await handleInvoice(request, env);
+      if (path === '/api/webhook' && request.method === 'POST') return await handleWebhook(request, env);
       if (path === '/' && request.method === 'GET') return json({ ok: true, service: 'scratch-tma-api' }, 200, request);
       return json({ error: 'not_found' }, 404, request);
     } catch (err) {
