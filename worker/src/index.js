@@ -463,6 +463,7 @@ async function handleState(request, env) {
     last_gold_prize: player.last_gold_prize == null ? null : player.last_gold_prize,
     streak_days: player.streak_days,
     bonus_applied: streak.bonusApplied,
+    is_admin: Boolean(env.ADMIN_USER_ID && String(user.id) === String(env.ADMIN_USER_ID)),
   }, 200, request);
 }
 
@@ -507,12 +508,26 @@ async function handleStats(request, env) {
   const purchasesRow = await env.DB
     .prepare("SELECT COUNT(*) AS c FROM events WHERE event LIKE 'purchase:%'")
     .first();
+  const referralsRow = await env.DB.prepare('SELECT COUNT(*) AS c FROM referrals').first();
+  // Сумма звёзд по успешным платежам: energy_pack = 3 ⭐, gold_card = 5 ⭐
+  const starsRow = await env.DB
+    .prepare(
+      `SELECT COALESCE(SUM(CASE
+         WHEN item = 'energy_pack' THEN 3
+         WHEN item = 'gold_card' THEN 5
+         ELSE 0
+       END), 0) AS s
+       FROM processed_payments`
+    )
+    .first();
 
   return json({
     dau: Number(dauRow && dauRow.c) || 0,
     total_users: Number(usersRow && usersRow.c) || 0,
     total_scratches: Number(scratchesRow && scratchesRow.c) || 0,
     total_purchases: Number(purchasesRow && purchasesRow.c) || 0,
+    total_referrals: Number(referralsRow && referralsRow.c) || 0,
+    total_stars: Number(starsRow && starsRow.s) || 0,
   }, 200, request);
 }
 

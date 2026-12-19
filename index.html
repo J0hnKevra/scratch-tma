@@ -124,6 +124,8 @@
       transition: transform 0.12s ease;
     }
     .top-btn:active { transform: scale(0.96); }
+    .stats-btn { padding: 7px 10px; font-size: 14px; }
+    .stats-btn[hidden] { display: none; }
     /* ---- Центр: карточка ---- */
     .center {
       flex: 1;
@@ -312,6 +314,36 @@
       font-weight: 700;
       cursor: pointer;
     }
+    /* ---- Шторка «Статистика» (админ) ---- */
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      padding: 2px 2px 4px;
+    }
+    .stat-card {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 12px;
+      border-radius: 16px;
+      background: var(--bg);
+      box-shadow: inset 0 0 0 1px var(--line);
+    }
+    .stat-label { font-size: 12px; font-weight: 600; color: var(--hint); line-height: 1.3; }
+    .stat-value { font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .stats-refresh-btn {
+      margin-top: 10px;
+      padding: 12px 16px;
+      border: none;
+      border-radius: 16px;
+      background: var(--button);
+      color: var(--button-text);
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .stats-refresh-btn:active { transform: scale(0.98); }
     .lb-row {
       display: flex;
       align-items: center;
@@ -367,6 +399,7 @@
         <span id="streakDays">0</span>
       </div>
       <button class="pill top-btn" id="topBtn" type="button" aria-label="Топ игроков">🏆 Топ</button>
+      <button class="pill top-btn stats-btn" id="statsBtn" type="button" aria-label="Статистика" hidden>📊</button>
       <div class="energy-group">
         <div class="pill energy-pill" title="Энергия">
           <span class="icon">⚡</span>
@@ -417,6 +450,16 @@
     </div>
   </div>
 
+  <div class="lb-backdrop" id="statsBackdrop" aria-hidden="true">
+    <div class="lb-sheet" role="dialog" aria-modal="true" aria-labelledby="statsTitle">
+      <div class="lb-head">
+        <div class="lb-title" id="statsTitle">📊 Статистика</div>
+        <button class="lb-close" id="statsClose" type="button" aria-label="Закрыть">✕</button>
+      </div>
+      <div class="lb-body" id="statsBody"></div>
+    </div>
+  </div>
+
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script>
@@ -461,6 +504,10 @@
     const lbBackdrop = $('lbBackdrop');
     const lbBody = $('lbBody');
     const lbClose = $('lbClose');
+    const statsBtn = $('statsBtn');
+    const statsBackdrop = $('statsBackdrop');
+    const statsBody = $('statsBody');
+    const statsClose = $('statsClose');
     const cardWrap = $('cardWrap');
     const prizeLayer = $('prizeLayer');
     const prizeIconEl = $('prizeIcon');
@@ -493,6 +540,8 @@
     let lastServerGoldPrize = null;  // last_gold_prize из последнего /api/state
     let lbRequestId = 0;             // защита от гонки запросов лидерборда
     let lbOpened = false;            // шторка топа открыта
+    let statsRequestId = 0;          // защита от гонки запросов статистики
+    let statsOpened = false;         // шторка статистики открыта
 
     // ===== localStorage =====
     function loadState() {
@@ -622,6 +671,8 @@
         lastServerGoldPrize = typeof data.last_gold_prize === 'number' ? data.last_gold_prize : null;
         // Стрик ежедневных визитов и флаг начисления бонуса (+2 энергии)
         state.streakDays = Math.max(0, Math.floor(Number(data.streak_days)) || 0);
+        // Кнопка админ-статистики: показывается только администратору (is_admin с сервера)
+        statsBtn.hidden = data.is_admin !== true;
         if (data.bonus_applied === true) {
           hapticSuccess();
           showToast(`🔥 Стрик ${state.streakDays} дн.! +2 энергии ⚡`);
@@ -1307,6 +1358,90 @@
       }
     }
 
+    // ===== Админ-статистика =====
+    function openStats() {
+      statsOpened = true;
+      statsBackdrop.classList.add('open');
+      statsBackdrop.setAttribute('aria-hidden', 'false');
+      loadStats();
+    }
+
+    function closeStats() {
+      statsOpened = false;
+      statsBackdrop.classList.remove('open');
+      statsBackdrop.setAttribute('aria-hidden', 'true');
+    }
+
+    function setStatsMessage(text, withRetry) {
+      statsBody.textContent = '';
+      const box = document.createElement('div');
+      box.className = 'lb-state';
+      box.textContent = text;
+      if (withRetry) {
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'lb-retry';
+        retry.textContent = 'Повторить';
+        retry.addEventListener('click', loadStats);
+        box.appendChild(document.createElement('br'));
+        box.appendChild(retry);
+      }
+      statsBody.appendChild(box);
+    }
+
+    function renderStats(data) {
+      statsBody.textContent = '';
+      const cards = [
+        { label: '👥 Активны за 24ч (DAU)', value: data.dau },
+        { label: '🧑 Всего игроков', value: data.total_users },
+        { label: '🎫 Стёрто карт', value: data.total_scratches },
+        { label: '🤝 Приглашено друзей', value: data.total_referrals },
+        { label: '💳 Покупок Stars', value: data.total_purchases },
+        { label: '⭐ Заработано звёзд', value: data.total_stars },
+      ];
+      const grid = document.createElement('div');
+      grid.className = 'stats-grid';
+      cards.forEach((c) => {
+        const card = document.createElement('div');
+        card.className = 'stat-card';
+        const label = document.createElement('div');
+        label.className = 'stat-label';
+        label.textContent = c.label;
+        const value = document.createElement('div');
+        value.className = 'stat-value';
+        value.textContent = formatNumber(Number(c.value) || 0);
+        card.appendChild(label);
+        card.appendChild(value);
+        grid.appendChild(card);
+      });
+      statsBody.appendChild(grid);
+
+      const refresh = document.createElement('button');
+      refresh.type = 'button';
+      refresh.className = 'stats-refresh-btn';
+      refresh.id = 'statsRefreshBtn';
+      refresh.textContent = 'Обновить';
+      refresh.addEventListener('click', loadStats);
+      statsBody.appendChild(refresh);
+    }
+
+    async function loadStats() {
+      const reqId = ++statsRequestId;
+      setStatsMessage('Загружаем…', false);
+      try {
+        const res = await fetch(`${API_BASE}/api/stats`, {
+          headers: { 'X-Telegram-Init-Data': getInitData() },
+        });
+        if (!res.ok) throw new Error('STATS_HTTP');
+        const data = await res.json();
+        if (reqId !== statsRequestId) return; // ответ на устаревший запрос
+        renderStats(data || {});
+      } catch (err) {
+        if (reqId !== statsRequestId) return;
+        setStatsMessage('Не удалось загрузить статистику', true);
+      }
+    }
+
     // ===== Реферальная система =====
     function onInviteClick() {
       const myId = getTelegramUserId();
@@ -1377,8 +1512,15 @@
       lbBackdrop.addEventListener('click', (e) => {
         if (e.target === lbBackdrop) closeLeaderboard();
       });
+      statsBtn.addEventListener('click', openStats);
+      statsClose.addEventListener('click', closeStats);
+      statsBackdrop.addEventListener('click', (e) => {
+        if (e.target === statsBackdrop) closeStats();
+      });
       document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && lbOpened) closeLeaderboard();
+        if (e.key !== 'Escape') return;
+        if (lbOpened) closeLeaderboard();
+        if (statsOpened) closeStats();
       });
 
       if (isServerMode()) {

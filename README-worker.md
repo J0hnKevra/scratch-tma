@@ -83,12 +83,12 @@ preflight `OPTIONS` обрабатывается (204).
 | Метод | Путь | Ответ |
 |---|---|---|
 | POST | `/api/scratch` | `{ prize, energy, pity_counter, balance }` — списывает 1 энергию, выбирает приз и сразу начисляет его на баланс; при 0 энергии — `400 { error: "no_energy" }` |
-| GET | `/api/state` | `{ balance, energy, pity_counter, last_regen, card_active, current_prize, last_gold_prize }` |
+| GET | `/api/state` | `{ balance, energy, pity_counter, last_regen, card_active, current_prize, last_gold_prize, streak_days, bonus_applied, is_admin }` — `is_admin: true` только если `user.id === env.ADMIN_USER_ID` (по нему фронтенд показывает кнопку «📊») |
 | GET | `/api/leaderboard` | `{ leaderboard: [{ user_id, first_name, balance }] }` — топ-50 по `balance DESC` |
 | POST | `/api/invoice` | `{ ok: true, invoice_link }` — ссылка на оплату Telegram Stars; тело `{ initData, item }`, `item` ∈ `gold_card` \| `energy_pack` |
 | POST | `/api/webhook` | `200 { ok: true, credited, ... }` — вебхук Telegram (без `initData`, проверяется `X-Telegram-Bot-Api-Secret-Token`) |
 | POST | `/api/referral` | `{ ok: true }` — активация приглашения; тело `{ initData, referrer_id }`; рефереру +1 энергия (до 5); ошибки: `400 invalid_referrer`, `404 referrer_not_found`, `400 already_referred` |
-| GET | `/api/stats` | `{ dau, total_users, total_scratches, total_purchases }` — метрики; только для `env.ADMIN_USER_ID`, иначе `403 { error: "forbidden" }` |
+| GET | `/api/stats` | `{ dau, total_users, total_scratches, total_purchases, total_referrals, total_stars }` — метрики (`total_stars` = 3×`energy_pack` + 5×`gold_card` из `processed_payments`); только для `env.ADMIN_USER_ID`, иначе `403 { error: "forbidden" }` |
 
 Ошибки: `401 { error: "invalid_init_data" }`, `400 { error: "no_energy" }`, `400 { error: "invalid_item" }`,
 `403 { error: "forbidden" }` (неверный секрет вебхука), `502 { ok: false, error: "telegram_error", description }`,
@@ -149,7 +149,9 @@ wrangler d1 execute scratch-tma --remote --command "CREATE TABLE IF NOT EXISTS r
 ### Метрики и рефералы
 
 - `GET /api/stats` — для админа (`wrangler secret put ADMIN_USER_ID` или `[vars]` в `wrangler.toml`):
-  `dau` (уникальные `user_id` из `events` за 24 ч), `total_users`, `total_scratches`, `total_purchases`.
+  `dau` (уникальные `user_id` из `events` за 24 ч), `total_users`, `total_scratches`, `total_purchases`,
+  `total_referrals`, `total_stars`. В приложении скрытая кнопка «📊» в топбаре появляется только когда
+  `GET /api/state` вернул `is_admin: true`, и открывает шторку с 6 карточками метрик и кнопкой «Обновить».
 - `POST /api/referral` — приглашённый открывает `https://t.me/<bot>/<app>?startapp=ref_<id>`;
   фронтенд после успешной загрузки состояния отправляет `referrer_id` один раз (флаг `localStorage 'scratch_referred'`).
   Пригласивший получает +1 энергию (максимум 5), повторная активация → `400 { error: "already_referred" }`,
