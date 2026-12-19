@@ -15,6 +15,8 @@ const REGEN_SECONDS = 300;        // +1 энергия каждые 5 минут
 const PITY_LIMIT = 8;             // 8 карт подряд < 200 → следующая гарантированно >= 200
 const BIG_PRIZE = 200;
 const INIT_DATA_MAX_AGE = 86400;  // initData валиден 24 часа (сек)
+const STREAK_MIN_DAYS = 3;        // со стрика в 3 дня подряд — ежедневный бонус
+const STREAK_BONUS_ENERGY = 2;    // +2 энергии за бонусный день
 
 const PRIZE_TABLE = [
   { prize: 0,    weight: 35 },
@@ -217,7 +219,9 @@ async function savePlayer(db, player, now) {
     .prepare(
       `UPDATE players
        SET balance = ?, energy = ?, last_regen = ?, pity_counter = ?,
-           current_prize = ?, card_active = ?, updated_at = ?
+           current_prize = ?, card_active = ?,
+           streak_days = ?, last_visit_date = ?, last_bonus_date = ?,
+           updated_at = ?
        WHERE user_id = ?`
     )
     .bind(
@@ -227,6 +231,9 @@ async function savePlayer(db, player, now) {
       player.pity_counter,
       player.current_prize,
       player.card_active,
+      Math.max(0, Number(player.streak_days) || 0),
+      player.last_visit_date || null,
+      player.last_bonus_date || null,
       now,
       player.user_id
     )
@@ -268,6 +275,40 @@ function regenEnergy(player, now) {
   }
 
   return changed;
+}
+
+/**
+ * Ежедневный стрик по датам UTC (YYYY-MM-DD) и бонус энергии.
+ * Первый визит за день: если вчера тоже заходил — стрик +1, иначе сброс на 1.
+ * При стрике >= 3 дней и отсутствии бонуса сегодня: +2 энергии (до максимума),
+ * при полном баке last_regen = now, чтобы таймер не тикал впустую.
+ * Мутирует player. Возвращает { changed, bonusApplied }.
+ */
+function applyDailyStreak(player, now) {
+  const today = new Date(now * 1000).toISOString().slice(0, 10);
+  const yesterday = new Date((now - 86400) * 1000).toISOString().slice(0, 10);
+
+  const prevStreak = Math.max(0, Number(player.streak_days) || 0);
+  let changed = false;
+
+  if (player.last_visit_date !== today) {
+    player.streak_days = player.last_visit_date === yesterday ? prevStreak + 1 : 1;
+    player.last_visit_date = today;
+    changed = true;
+  } else {
+    player.streak_days = prevStreak;
+  }
+
+  let bonusApplied = false;
+  if (player.streak_days >= STREAK_MIN_DAYS && player.last_bonus_date !== today) {
+    player.energy = Math.min(MAX_ENERGY, player.energy + STREAK_BONUS_ENERGY);
+    if (player.energy >= MAX_ENERGY) player.last_regen = now;
+    player.last_bonus_date = today;
+    bonusApplied = true;
+    changed = true;
+  }
+
+  return { changed, bonusApplied };
 }
 
 // ===== Призы =====
@@ -389,7 +430,9 @@ async function handleState(request, env) {
 
   const player = await getOrCreatePlayer(env.DB, user);
   const now = nowSec();
-  const dirty = regenEnergy(player, now);
+  let dirty = regenEnergy(player, now);
+  const streak = applyDailyStreak(player, now);
+  if (streak.changed) dirty = true;
   if (dirty) await savePlayer(env.DB, player, now);
 
   return json({
@@ -400,6 +443,8 @@ async function handleState(request, env) {
     card_active: player.card_active,
     current_prize: player.current_prize,
     last_gold_prize: player.last_gold_prize == null ? null : player.last_gold_prize,
+    streak_days: player.streak_days,
+    bonus_applied: streak.bonusApplied,
   }, 200, request);
 }
 

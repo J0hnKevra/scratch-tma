@@ -11,6 +11,9 @@ CREATE TABLE IF NOT EXISTS players (
   current_prize INTEGER,
   card_active INTEGER NOT NULL DEFAULT 0,
   last_gold_prize INTEGER,
+  streak_days INTEGER NOT NULL DEFAULT 0,
+  last_visit_date TEXT,
+  last_bonus_date TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -30,3 +33,9 @@ CREATE TABLE IF NOT EXISTS processed_payments (
   item TEXT,
   created_at INTEGER
 );
+
+-- Если таблица players уже создана без колонок стрика (ежедневный стрик-бонус),
+-- выполни один раз вручную (даты — UTC YYYY-MM-DD):
+--   ALTER TABLE players ADD COLUMN streak_days INTEGER NOT NULL DEFAULT 0;
+--   ALTER TABLE players ADD COLUMN last_visit_date TEXT;
+--   ALTER TABLE players ADD COLUMN last_bonus_date TEXT;

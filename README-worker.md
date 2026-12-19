@@ -123,14 +123,20 @@ preflight `OPTIONS` обрабатывается (204).
 
 ### Миграция существующей БД
 
-Схема в `worker/schema.sql` уже содержит `players.last_gold_prize` и `processed_payments`.
-Для базы, созданной до появления платежей, выполни один раз:
+Схема в `worker/schema.sql` уже содержит `players.last_gold_prize`, `processed_payments`,
+а также колонки стрик-бонуса `players.streak_days`, `players.last_visit_date`, `players.last_bonus_date`.
+Для базы, созданной до появления платежей и стрика, выполни один раз:
 
 ```powershell
 cd worker
 wrangler d1 execute scratch-tma --remote --command "ALTER TABLE players ADD COLUMN last_gold_prize INTEGER"
 wrangler d1 execute scratch-tma --remote --command "CREATE TABLE IF NOT EXISTS processed_payments (charge_id TEXT PRIMARY KEY, user_id INTEGER, item TEXT, created_at INTEGER)"
+wrangler d1 execute scratch-tma --remote --command "ALTER TABLE players ADD COLUMN streak_days INTEGER NOT NULL DEFAULT 0"
+wrangler d1 execute scratch-tma --remote --command "ALTER TABLE players ADD COLUMN last_visit_date TEXT"
+wrangler d1 execute scratch-tma --remote --command "ALTER TABLE players ADD COLUMN last_bonus_date TEXT"
 ```
+
+Миграцию стрика нужно выполнить **до** деплоя воркера с новой логикой: `GET /api/state` обновляет эти колонки.
 
 ### Секрет вебхука и регистрация вебхука
 
