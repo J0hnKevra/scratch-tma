@@ -87,6 +87,8 @@ preflight `OPTIONS` обрабатывается (204).
 | GET | `/api/leaderboard` | `{ leaderboard: [{ user_id, first_name, balance }] }` — топ-50 по `balance DESC` |
 | POST | `/api/invoice` | `{ ok: true, invoice_link }` — ссылка на оплату Telegram Stars; тело `{ initData, item }`, `item` ∈ `gold_card` \| `energy_pack` |
 | POST | `/api/webhook` | `200 { ok: true, credited, ... }` — вебхук Telegram (без `initData`, проверяется `X-Telegram-Bot-Api-Secret-Token`) |
+| POST | `/api/referral` | `{ ok: true }` — активация приглашения; тело `{ initData, referrer_id }`; рефереру +1 энергия (до 5); ошибки: `400 invalid_referrer`, `404 referrer_not_found`, `400 already_referred` |
+| GET | `/api/stats` | `{ dau, total_users, total_scratches, total_purchases }` — метрики; только для `env.ADMIN_USER_ID`, иначе `403 { error: "forbidden" }` |
 
 Ошибки: `401 { error: "invalid_init_data" }`, `400 { error: "no_energy" }`, `400 { error: "invalid_item" }`,
 `403 { error: "forbidden" }` (неверный секрет вебхука), `502 { ok: false, error: "telegram_error", description }`,
@@ -134,9 +136,24 @@ wrangler d1 execute scratch-tma --remote --command "CREATE TABLE IF NOT EXISTS p
 wrangler d1 execute scratch-tma --remote --command "ALTER TABLE players ADD COLUMN streak_days INTEGER NOT NULL DEFAULT 0"
 wrangler d1 execute scratch-tma --remote --command "ALTER TABLE players ADD COLUMN last_visit_date TEXT"
 wrangler d1 execute scratch-tma --remote --command "ALTER TABLE players ADD COLUMN last_bonus_date TEXT"
+wrangler d1 execute scratch-tma --remote --command "CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, event TEXT NOT NULL, created_at INTEGER NOT NULL)"
+wrangler d1 execute scratch-tma --remote --command "CREATE INDEX IF NOT EXISTS idx_events_event_created ON events(event, created_at)"
+wrangler d1 execute scratch-tma --remote --command "CREATE TABLE IF NOT EXISTS referrals (user_id INTEGER PRIMARY KEY, referrer_id INTEGER NOT NULL, created_at INTEGER NOT NULL)"
 ```
 
 Миграцию стрика нужно выполнить **до** деплоя воркера с новой логикой: `GET /api/state` обновляет эти колонки.
+Таблицы `events` и `referrals` (аналитика и рефералы) тоже нужно создать **до** деплоя: события пишутся
+в `GET /api/state` (`open`), `POST /api/scratch` (`scratch`), `processSuccessfulPayment` (`purchase:<item>`),
+`POST /api/referral` (`referral`); запись события обёрнута в try/catch и не ломает основной запрос.
+
+### Метрики и рефералы
+
+- `GET /api/stats` — для админа (`wrangler secret put ADMIN_USER_ID` или `[vars]` в `wrangler.toml`):
+  `dau` (уникальные `user_id` из `events` за 24 ч), `total_users`, `total_scratches`, `total_purchases`.
+- `POST /api/referral` — приглашённый открывает `https://t.me/<bot>/<app>?startapp=ref_<id>`;
+  фронтенд после успешной загрузки состояния отправляет `referrer_id` один раз (флаг `localStorage 'scratch_referred'`).
+  Пригласивший получает +1 энергию (максимум 5), повторная активация → `400 { error: "already_referred" }`,
+  самореферал → `400 { error: "invalid_referrer" }`.
 
 ### Секрет вебхука и регистрация вебхука
 

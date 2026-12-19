@@ -228,6 +228,21 @@
     }
     .gold-card-btn:active:not(:disabled) { transform: scale(0.98); }
     .gold-card-btn:disabled { opacity: 0.5; cursor: default; box-shadow: none; filter: saturate(0.7); }
+    .invite-btn {
+      width: 100%;
+      margin-top: 10px;
+      padding: 13px 16px;
+      border: none;
+      border-radius: 16px;
+      font-size: 15px;
+      font-weight: 700;
+      background: var(--bg2);
+      color: var(--text);
+      cursor: pointer;
+      box-shadow: inset 0 0 0 1px var(--line), 0 4px 12px rgba(0, 0, 0, 0.06);
+      transition: transform 0.12s ease;
+    }
+    .invite-btn:active { transform: scale(0.98); }
     .btn-hint { margin-top: 8px; min-height: 16px; text-align: center; font-size: 12px; font-weight: 500; color: var(--hint); }
 
     /* ---- Шторка «Топ игроков» ---- */
@@ -387,6 +402,7 @@
     <footer class="bottom">
       <button class="new-card-btn" id="newCardBtn" type="button" disabled>Новая карта</button>
       <button class="gold-card-btn" id="goldCardBtn" type="button">✨ Золотая карта (5 ⭐)</button>
+      <button class="invite-btn" id="inviteBtn" type="button">👥 Пригласить друга</button>
       <div class="btn-hint" id="btnHint">Стоимость: 1 энергия ⚡</div>
     </footer>
   </div>
@@ -418,6 +434,7 @@
     const CARD_W = 320;
     const CARD_H = 200;
     const API_BASE = 'https://scratch-tma-api.kevraivan03.workers.dev';
+    const BOT_APP_URL = 'https://t.me/scratch_test_game_bot/scratchcard';
 
     // Взвешенный пул призов (имитация серверной таблицы)
     const PRIZE_TABLE = [
@@ -440,6 +457,7 @@
     const streakPill = $('streakPill');
     const streakDaysEl = $('streakDays');
     const goldCardBtn = $('goldCardBtn');
+    const inviteBtn = $('inviteBtn');
     const lbBackdrop = $('lbBackdrop');
     const lbBody = $('lbBody');
     const lbClose = $('lbClose');
@@ -1289,6 +1307,62 @@
       }
     }
 
+    // ===== Реферальная система =====
+    function onInviteClick() {
+      const myId = getTelegramUserId();
+      if (myId === null) {
+        showToast('Открой приложение в Telegram, чтобы приглашать друзей');
+        return;
+      }
+      const refLink = `${BOT_APP_URL}?startapp=ref_${myId}`;
+      const shareUrl = 'https://t.me/share/url?url=' + encodeURIComponent(refLink)
+        + '&text=' + encodeURIComponent('Стирай карты и выигрывай монеты! 🪙');
+      const tg = window.Telegram && window.Telegram.WebApp;
+      if (tg && typeof tg.openTelegramLink === 'function') {
+        try {
+          tg.openTelegramLink(shareUrl);
+          return;
+        } catch (err) { /* фолбэк ниже */ }
+      }
+      window.open(shareUrl, '_blank');
+      showToast('Выбери друга, чтобы отправить приглашение');
+    }
+
+    /**
+     * Активация приглашения: ?startapp=ref_<id>.
+     * Вызывается строго после успешной загрузки состояния с сервера.
+     * Один раз на устройство (localStorage 'scratch_referred'), ошибки не ломают запуск.
+     */
+    async function activateReferralIfNeeded() {
+      try {
+        const tg = window.Telegram && window.Telegram.WebApp;
+        const startParam = tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param;
+        if (typeof startParam !== 'string' || startParam.indexOf('ref_') !== 0) return;
+        if (localStorage.getItem('scratch_referred') === '1') return;
+
+        const referrerId = Number(startParam.slice(4));
+        if (!Number.isInteger(referrerId) || referrerId <= 0) return;
+
+        const res = await fetch(`${API_BASE}/api/referral`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ initData: getInitData(), referrer_id: referrerId }),
+        });
+        if (res.status === 200) {
+          localStorage.setItem('scratch_referred', '1');
+          hapticSuccess();
+          showToast('🎉 Приглашение активировано!');
+          return;
+        }
+        if (res.status === 400) {
+          const data = await res.json().catch(() => null);
+          if (data && data.error === 'already_referred') {
+            localStorage.setItem('scratch_referred', '1');
+          }
+        }
+      } catch (err) { /* активация реферала не должна ломать запуск */ }
+    }
+
     // ===== Старт =====
     async function init() {
       initTelegram();
@@ -1297,6 +1371,7 @@
       newCardBtn.addEventListener('click', startNewCard);
       plusBtn.addEventListener('click', onPlusClick);
       goldCardBtn.addEventListener('click', onGoldCardClick);
+      inviteBtn.addEventListener('click', onInviteClick);
       topBtn.addEventListener('click', openLeaderboard);
       lbClose.addEventListener('click', closeLeaderboard);
       lbBackdrop.addEventListener('click', (e) => {
@@ -1310,10 +1385,12 @@
         // Telegram: подтягиваем баланс, энергию (last_regen) и pity с сервера;
         // локально храним только неоткрытую карту и отложенный pending
         loadState();
-        await loadStateFromServer();
+        const stateLoaded = await loadStateFromServer();
         renderCardArea();
         updateUI();
         saveState();
+        // Реферальная ссылка ?startapp=ref_<id> — строго после успешной загрузки состояния
+        if (stateLoaded) await activateReferralIfNeeded();
       } else {
         const hasSaved = loadState();
         if (hasSaved) {

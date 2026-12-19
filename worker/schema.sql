@@ -39,3 +39,25 @@ CREATE TABLE IF NOT EXISTS processed_payments (
 --   ALTER TABLE players ADD COLUMN streak_days INTEGER NOT NULL DEFAULT 0;
 --   ALTER TABLE players ADD COLUMN last_visit_date TEXT;
 --   ALTER TABLE players ADD COLUMN last_bonus_date TEXT;
+
+-- События для метрик удержания: 'open', 'scratch', 'purchase:<item>', 'referral'
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  event TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_events_event_created ON events(event, created_at);
+
+-- Реферальная система: user_id — приглашённый игрок (одна активация на игрока),
+-- referrer_id — кто его пригласил
+CREATE TABLE IF NOT EXISTS referrals (
+  user_id INTEGER PRIMARY KEY,
+  referrer_id INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+-- Миграция существующей базы (метрики и рефералы), выполни один раз вручную:
+--   wrangler d1 execute scratch-tma --remote --command "CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, event TEXT NOT NULL, created_at INTEGER NOT NULL)"
+--   wrangler d1 execute scratch-tma --remote --command "CREATE INDEX IF NOT EXISTS idx_events_event_created ON events(event, created_at)"
+--   wrangler d1 execute scratch-tma --remote --command "CREATE TABLE IF NOT EXISTS referrals (user_id INTEGER PRIMARY KEY, referrer_id INTEGER NOT NULL, created_at INTEGER NOT NULL)"

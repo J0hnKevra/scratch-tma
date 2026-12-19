@@ -8,6 +8,8 @@
  *   GET  /api/leaderboard  — топ-50 игроков по балансу
  *   POST /api/invoice      — создать ссылку на оплату Telegram Stars (XTR) для товара item
  *   POST /api/webhook      — вебхук Telegram: pre_checkout_query и successful_payment
+ *   POST /api/referral     — активировать приглашение (реферальная система)
+ *   GET  /api/stats        — метрики для админа (ADMIN_USER_ID)
  */
 
 const MAX_ENERGY = 5;
@@ -363,6 +365,20 @@ function envReady(env) {
 }
 
 /**
+ * Запись события аналитики в таблицу events.
+ * Оборачивается в try/catch: сбой аналитики никогда не ломает основной запрос.
+ */
+async function trackEvent(db, userId, eventName, now) {
+  try {
+    if (!db) return;
+    await db
+      .prepare('INSERT INTO events (user_id, event, created_at) VALUES (?, ?, ?)')
+      .bind(Number(userId) || 0, String(eventName), now)
+      .run();
+  } catch (err) { /* аналитика не критична */ }
+}
+
+/**
  * Вызов Telegram Bot API: POST https://api.telegram.org/bot<token>/<method>.
  * Возвращает распарсенный JSON ответа (или null, если тело не JSON).
  */
@@ -409,6 +425,7 @@ async function handleScratch(request, env) {
   player.card_active = 0;
   player.current_prize = null;
   await savePlayer(env.DB, player, now);
+  await trackEvent(env.DB, user.id, 'scratch', now);
 
   return json({
     prize,
@@ -434,6 +451,7 @@ async function handleState(request, env) {
   const streak = applyDailyStreak(player, now);
   if (streak.changed) dirty = true;
   if (dirty) await savePlayer(env.DB, player, now);
+  await trackEvent(env.DB, user.id, 'open', now);
 
   return json({
     balance: player.balance,
@@ -459,6 +477,105 @@ async function handleLeaderboard(request, env) {
     .all();
 
   return json({ leaderboard: results || [] }, 200, request);
+}
+
+// ===== Метрики удержания (только админ) =====
+/**
+ * GET /api/stats — DAU за сутки, всего игроков, скретчей и покупок.
+ * Доступ: только пользователь с id === env.ADMIN_USER_ID, иначе 403.
+ */
+async function handleStats(request, env) {
+  if (!envReady(env)) return json({ error: 'server_not_configured' }, 500, request);
+
+  const initData = request.headers.get('X-Telegram-Init-Data') || '';
+  const user = await verifyInitData(initData, env.BOT_TOKEN);
+  if (!user) return json({ error: 'invalid_init_data' }, 401, request);
+
+  if (!env.ADMIN_USER_ID || String(user.id) !== String(env.ADMIN_USER_ID)) {
+    return json({ error: 'forbidden' }, 403, request);
+  }
+
+  const since = nowSec() - 86400;
+  const dauRow = await env.DB
+    .prepare('SELECT COUNT(DISTINCT user_id) AS c FROM events WHERE created_at >= ?')
+    .bind(since)
+    .first();
+  const usersRow = await env.DB.prepare('SELECT COUNT(*) AS c FROM players').first();
+  const scratchesRow = await env.DB
+    .prepare("SELECT COUNT(*) AS c FROM events WHERE event = 'scratch'")
+    .first();
+  const purchasesRow = await env.DB
+    .prepare("SELECT COUNT(*) AS c FROM events WHERE event LIKE 'purchase:%'")
+    .first();
+
+  return json({
+    dau: Number(dauRow && dauRow.c) || 0,
+    total_users: Number(usersRow && usersRow.c) || 0,
+    total_scratches: Number(scratchesRow && scratchesRow.c) || 0,
+    total_purchases: Number(purchasesRow && purchasesRow.c) || 0,
+  }, 200, request);
+}
+
+// ===== Реферальная система =====
+/**
+ * POST /api/referral — приглашённый игрок активирует реферальную ссылку.
+ * Тело: { initData, referrer_id }. Один игрок может быть приглашён только один раз.
+ * Пригласивший получает +1 энергию (до максимума 5).
+ */
+async function handleReferral(request, env) {
+  if (!envReady(env)) return json({ error: 'server_not_configured' }, 500, request);
+
+  // Тело читаем один раз: initData и referrer_id приходят в одном JSON
+  let body = null;
+  try {
+    const raw = await request.text();
+    if (raw) body = JSON.parse(raw);
+  } catch (err) { body = null; }
+  if (!body || typeof body !== 'object') body = {};
+
+  let initData = typeof body.initData === 'string' ? body.initData : '';
+  if (!initData) initData = request.headers.get('X-Telegram-Init-Data') || '';
+
+  const user = await verifyInitData(initData, env.BOT_TOKEN);
+  if (!user) return json({ error: 'invalid_init_data' }, 401, request);
+
+  const userId = Number(user.id);
+  const referrerId = Number(body.referrer_id);
+  if (!Number.isInteger(referrerId) || referrerId <= 0 || referrerId === userId) {
+    return json({ error: 'invalid_referrer' }, 400, request);
+  }
+
+  const referrer = await env.DB
+    .prepare('SELECT user_id FROM players WHERE user_id = ?')
+    .bind(referrerId)
+    .first();
+  if (!referrer) return json({ error: 'referrer_not_found' }, 404, request);
+
+  const now = nowSec();
+  const inserted = await env.DB
+    .prepare(
+      `INSERT INTO referrals (user_id, referrer_id, created_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(user_id) DO NOTHING`
+    )
+    .bind(userId, referrerId, now)
+    .run();
+  const changes = Number(inserted && inserted.meta && inserted.meta.changes) || 0;
+  if (changes === 0) return json({ error: 'already_referred' }, 400, request);
+
+  // +1 энергия пригласившему; при достижении максимума сбрасываем таймер регена
+  await env.DB
+    .prepare(
+      `UPDATE players
+       SET energy = MIN(5, energy + 1),
+           last_regen = CASE WHEN energy + 1 >= 5 THEN ? ELSE last_regen END
+       WHERE user_id = ?`
+    )
+    .bind(now, referrerId)
+    .run();
+
+  await trackEvent(env.DB, userId, 'referral', now);
+  return json({ ok: true }, 200, request);
 }
 
 // ===== Платежи Telegram Stars (XTR) =====
@@ -554,6 +671,7 @@ async function processSuccessfulPayment(env, payment) {
         )
         .bind(userId, 'Игрок', MAX_ENERGY, now, now, now)
         .run();
+      await trackEvent(env.DB, userId, `purchase:${itemKey}`, now);
       return { credited: true, item: itemKey, energy: MAX_ENERGY };
     }
 
@@ -572,6 +690,7 @@ async function processSuccessfulPayment(env, payment) {
       )
       .bind(userId, 'Игрок', prize, MAX_ENERGY, now, prize, now, now)
       .run();
+    await trackEvent(env.DB, userId, `purchase:${itemKey}`, now);
     return { credited: true, item: itemKey, prize };
   } catch (err) {
     // Начисление не прошло — снимаем отметку, чтобы повтор вебхука мог доначислить
@@ -640,6 +759,8 @@ export default {
       if (path === '/api/leaderboard' && request.method === 'GET') return await handleLeaderboard(request, env);
       if (path === '/api/invoice' && request.method === 'POST') return await handleInvoice(request, env);
       if (path === '/api/webhook' && request.method === 'POST') return await handleWebhook(request, env);
+      if (path === '/api/referral' && request.method === 'POST') return await handleReferral(request, env);
+      if (path === '/api/stats' && request.method === 'GET') return await handleStats(request, env);
       if (path === '/' && request.method === 'GET') return json({ ok: true, service: 'scratch-tma-api' }, 200, request);
       return json({ error: 'not_found' }, 404, request);
     } catch (err) {
