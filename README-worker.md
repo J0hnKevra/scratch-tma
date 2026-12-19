@@ -136,9 +136,10 @@ wrangler d1 execute scratch-tma --remote --command "CREATE TABLE IF NOT EXISTS p
 
 ```powershell
 cd worker
-# Сгенерировать случайную строку (в Windows PowerShell; команды openssl обычно нет):
-$b = New-Object byte[] 24; [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
-$secret = -join ($b | ForEach-Object { $_.ToString('x2') }); $secret
+# Сгенерировать случайную hex-строку (48 символов). Windows PowerShell 5.1:
+$b = New-Object byte[] 24; [void](New-Object Security.Cryptography.RNGCryptoServiceProvider).GetBytes($b); [System.BitConverter]::ToString($b).Replace('-','').ToLower()
+# Альтернатива через Node (если установлен): node -e "console.log(require('crypto').randomBytes(24).toString('hex'))"
+# Короткая форма GetBytes(24) работает только в PowerShell 7+ (.NET Core), в 5.1 её нет.
 # Поставить секрет: в приглашении вставить выведенную hex-строку (48 символов)
 wrangler secret put WEBHOOK_SECRET
 wrangler deploy
@@ -158,6 +159,12 @@ https://api.telegram.org/bot<BOT_TOKEN>/setWebhook?url=https://scratch-tma-api.k
 Если `WEBHOOK_SECRET` задан, при несовпадении заголовка `X-Telegram-Bot-Api-Secret-Token` возвращается `403 { error: "forbidden" }`.
 Если не задан — вебхук принимает запросы без проверки (удобно для отладки, но небезопасно: любой может прислать
 фейковый `successful_payment`, поэтому на продакшене секрет обязателен).
+
+Ротация секрета (если старый где-то засветился):
+1. Сгенерировать новую строку командой выше.
+2. `wrangler secret put WEBHOOK_SECRET` (вставить новую строку) → `wrangler deploy`.
+3. Заново открыть ссылку `setWebhook` с новым `secret_token=` (старый секрет сразу перестаёт действовать).
+4. Проверить `getWebhookInfo` (`url`, `pending_update_count: 0`, без `last_error_message`).
 
 ## Подключение фронтенда (`index.html`)
 
