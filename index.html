@@ -276,6 +276,7 @@
     const BRUSH_RADIUS = 22;          // радиус кисти, px
     const CARD_W = 320;
     const CARD_H = 200;
+    const API_BASE = 'https://scratch-tma-api.kevraivan03.workers.dev';
 
     // Взвешенный пул призов (имитация серверной таблицы)
     const PRIZE_TABLE = [
@@ -314,6 +315,7 @@
       lastRegen: Date.now(),
       pity: 0,
       card: null, // { prize: number } — текущая неоткрытая карта
+      pending: null, // { balance, pity } из ответа /api/scratch — применяется при открытии карты
     };
 
     let isClearing = false;   // идёт анимация исчезновения слоя
@@ -333,6 +335,10 @@
         state.lastRegen = Number(saved.lastRegen) || Date.now();
         state.pity = Math.min(PITY_LIMIT, Math.max(0, Math.floor(Number(saved.pity)) || 0));
         state.card = saved.card && typeof saved.card.prize === 'number' ? { prize: saved.card.prize } : null;
+        state.pending = state.card && saved.pending
+          && typeof saved.pending.balance === 'number' && typeof saved.pending.pity === 'number'
+          ? { balance: saved.pending.balance, pity: saved.pending.pity }
+          : null;
         return true;
       } catch (err) {
         return false;
@@ -414,7 +420,39 @@
       return true;
     }
 
-    // ===== Выдача приза (задел под бэкенд) =====
+    // ===== Сервер (Cloudflare Worker) =====
+    function getInitData() {
+      const tg = window.Telegram && window.Telegram.WebApp;
+      return (tg && tg.initData) || '';
+    }
+
+    // В Telegram (initData не пуст) играем через сервер, иначе — локальный запасной режим
+    function isServerMode() {
+      return getInitData() !== '';
+    }
+
+    /**
+     * GET /api/state — синхронизация баланса, энергии (с last_regen) и pity при загрузке.
+     */
+    async function loadStateFromServer() {
+      try {
+        const res = await fetch(`${API_BASE}/api/state`, {
+          headers: { 'X-Telegram-Init-Data': getInitData() },
+        });
+        if (!res.ok) return false;
+        const data = await res.json();
+        state.balance = Math.max(0, Number(data.balance) || 0);
+        state.energy = Math.min(MAX_ENERGY, Math.max(0, Math.floor(Number(data.energy)) || 0));
+        state.pity = Math.min(PITY_LIMIT, Math.max(0, Math.floor(Number(data.pity_counter)) || 0));
+        // last_regen приходит в секундах Unix
+        state.lastRegen = (Number(data.last_regen) || Math.floor(Date.now() / 1000)) * 1000;
+        return true;
+      } catch (err) {
+        return false;
+      }
+    }
+
+    // ===== Выдача приза =====
     function weightedPick(table) {
       const total = table.reduce((sum, item) => sum + item.weight, 0);
       let roll = Math.random() * total;
@@ -426,9 +464,8 @@
     }
 
     /**
-     * Локальная имитация сервера: пересчёт энергии, списание 1 карты,
-     * взвешенный рандом приза и pity-система.
-     * Позже заменяется на fetch() к Cloudflare Worker.
+     * Запасной локальный режим (обычный браузер без Telegram, initData пуст):
+     * пересчёт энергии, списание 1 карты, взвешенный рандом приза и pity-система.
      */
     async function mockScratchApi() {
       await new Promise((resolve) => setTimeout(resolve, 250)); // имитация сети
@@ -450,17 +487,44 @@
     }
 
     /**
-     * Запрос новой карты у сервера.
-     * TODO: заменить тело на fetch() к Cloudflare Worker, например:
-     *   const res = await fetch('/api/card', {
-     *     method: 'POST',
-     *     headers: { 'Content-Type': 'application/json' },
-     *     body: JSON.stringify({ initData: window.Telegram?.WebApp?.initData || '' }),
-     *   });
-     *   return res.json();
+     * Запрос новой карты: POST /api/scratch к воркеру (в Telegram),
+     * либо mockScratchApi() как запасной режим (в обычном браузере).
+     * Сервер сам списывает энергию, начисляет приз на баланс и возвращает
+     * { prize, energy, pity_counter, balance }.
      */
     async function requestCardFromServer() {
-      return mockScratchApi();
+      if (!isServerMode()) return mockScratchApi();
+
+      const res = await fetch(`${API_BASE}/api/scratch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ initData: getInitData() }),
+      });
+      const data = await res.json().catch(() => null);
+
+      if (res.status === 401) {
+        showToast('Ошибка авторизации');
+        const err = new Error('UNAUTHORIZED');
+        err.silent = true; // toast уже показан
+        throw err;
+      }
+      if (res.status === 400 && data && data.error === 'no_energy') {
+        showToast('Недостаточно энергии');
+        const err = new Error('NO_ENERGY');
+        err.silent = true; // toast уже показан
+        throw err;
+      }
+      if (!res.ok || !data || typeof data.prize !== 'number') {
+        throw new Error('SERVER_ERROR');
+      }
+
+      return {
+        prize: data.prize,
+        energy: data.energy,
+        pity_counter: data.pity_counter,
+        balance: data.balance,
+        server: true,
+      };
     }
 
     // ===== Обновление UI =====
@@ -726,8 +790,17 @@
       lastPoint = null;
 
       const prize = state.card.prize;
-      state.balance += prize;
-      state.pity = prize >= BIG_PRIZE ? 0 : Math.min(PITY_LIMIT, state.pity + 1);
+      if (state.pending) {
+        // Сервер уже начислил приз: баланс и pity из ответа /api/scratch применяем
+        // только сейчас, в момент открытия карты (не спойлерим до стирания слоя)
+        state.balance = state.pending.balance;
+        state.pity = state.pending.pity;
+        state.pending = null;
+      } else if (!isServerMode()) {
+        // Локальный запасной режим (обычный браузер без Telegram)
+        state.balance += prize;
+        state.pity = prize >= BIG_PRIZE ? 0 : Math.min(PITY_LIMIT, state.pity + 1);
+      }
       state.card = null;
       saveState();
 
@@ -803,14 +876,29 @@
       updateUI();
 
       try {
-        // Сервер (имитация) сам спишет 1 энергию и вернёт приз
+        // Сервер сам спишет 1 энергию и вернёт приз (или имитация в обычном браузере)
         const result = await requestCardFromServer();
         state.card = { prize: result.prize };
+        if (result.server) {
+          // Энергию показываем сразу, а balance и pity — только при открытии карты (completeCard)
+          const prevEnergy = state.energy;
+          state.energy = Math.min(MAX_ENERGY, Math.max(0, Number(result.energy) || 0));
+          if (prevEnergy >= MAX_ENERGY) state.lastRegen = Date.now(); // отсчёт с момента траты
+          state.pending = {
+            balance: Math.max(0, Number(result.balance) || 0),
+            pity: Math.min(PITY_LIMIT, Math.max(0, Number(result.pity_counter) || 0)),
+          };
+        }
         saveState();
         renderCardArea();
       } catch (err) {
         if (err && err.message === 'NOT_ENOUGH_ENERGY') {
           notify('Энергия закончилась. +1 карта восстанавливается каждые 5 минут.');
+        } else if (err && err.message === 'NO_ENERGY') {
+          state.energy = 0;
+          state.lastRegen = Date.now();
+        } else if (err && err.silent) {
+          // toast уже показан в requestCardFromServer
         } else {
           notify('Не удалось получить карту. Попробуй ещё раз.');
         }
@@ -838,22 +926,31 @@
     // ===== Старт =====
     async function init() {
       initTelegram();
-      const hasSaved = loadState();
-
       setupCanvasSize();
       bindScratchEvents();
       newCardBtn.addEventListener('click', startNewCard);
       plusBtn.addEventListener('click', onPlusClick);
 
-      if (hasSaved) {
-        applyEnergyRegen();
+      if (isServerMode()) {
+        // Telegram: подтягиваем баланс, энергию (last_regen) и pity с сервера;
+        // локально храним только неоткрытую карту и отложенный pending
+        loadState();
+        await loadStateFromServer();
         renderCardArea();
         updateUI();
         saveState();
       } else {
-        state.lastRegen = Date.now();
-        updateUI();
-        await startNewCard(); // первая карта (списывает 1 энергию)
+        const hasSaved = loadState();
+        if (hasSaved) {
+          applyEnergyRegen();
+          renderCardArea();
+          updateUI();
+          saveState();
+        } else {
+          state.lastRegen = Date.now();
+          updateUI();
+          await startNewCard(); // первая карта (списывает 1 энергию)
+        }
       }
 
       setInterval(tickEnergy, 500);

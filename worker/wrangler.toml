@@ -1,0 +1,8 @@
+name = "scratch-tma-api"
+main = "src/index.js"
+compatibility_date = "2024-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "scratch-tma"
+database_id = "fefe4532-962e-4d7f-8492-ea0b12ec6aed"
